@@ -29,9 +29,9 @@
  * Usage: `buzzcasting-production-assets` in a tenant repo after `stencil build` (cwd = repo root).
  * Exit: 0 ready to publish, 1 something would 404 once deployed.
  */
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const WWW = 'www'
 const DIST = 'dist'
@@ -140,8 +140,23 @@ export function productionAssets({ cwd = process.cwd(), log = console.log, error
 	return { exitCode: failures === 0 ? 0 : 1, rewritten, files: files.length }
 }
 
-const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
+/**
+ * Was this file run, or just imported for its tests?
+ *
+ * `node_modules/.bin` shims (and pnpm's store links) reach the script through a symlink, so the
+ * argv path and `import.meta.url` differ textually while naming the same file. Comparing them
+ * directly made the bin a silent no-op when a tenant's `postbuild` called it - a guard that
+ * passes without checking anything, which is worse than one that fails.
+ */
+function invokedDirectly() {
+	if (process.argv[1] === undefined) return false
+	try {
+		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+	} catch {
+		return false
+	}
+}
 
-if (invokedDirectly) {
+if (invokedDirectly()) {
 	process.exit(productionAssets().exitCode)
 }

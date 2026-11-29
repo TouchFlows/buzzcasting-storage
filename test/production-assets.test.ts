@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -113,5 +114,29 @@ describe("findPublishableBundle", () => {
 			bundles: [],
 			dirs: [],
 		});
+	});
+});
+
+describe("the bin, run the way a tenant's postbuild runs it", () => {
+	const bin = join(import.meta.dirname, "..", "bin", "production-assets.mjs");
+
+	it("reports and exits non-zero from a real process", () => {
+		const root = makeRepo({ html: "<html></html>", bundle: false });
+
+		const run1 = spawnSync(process.execPath, [bin], { cwd: root, encoding: "utf8" });
+
+		expect(run1.status).toBe(1);
+		expect(run1.stderr).toContain("expected exactly one dist/<slug>/<slug>.esm.js");
+	});
+
+	it("still runs when reached through a symlink, as node_modules/.bin does", () => {
+		const root = makeRepo({ html: "<html></html>" });
+		const link = join(root, "bin-link.mjs");
+		symlinkSync(bin, link);
+
+		const run1 = spawnSync(process.execPath, [link], { cwd: root, encoding: "utf8" });
+
+		expect(run1.status).toBe(0);
+		expect(run1.stdout).toContain("publishable bundle dist/axa/axa.esm.js");
 	});
 });
