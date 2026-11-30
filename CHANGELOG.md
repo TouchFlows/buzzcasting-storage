@@ -1,6 +1,18 @@
 # Changelog
 
 
+## v4.2.2
+
+[compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.1...v4.2.2)
+
+### 🩹 Fixes
+
+- **guard-pin:** Resolve the latest release tag with ls-remote ([c4422c1](https://github.com/TouchFlows/buzzcasting-storage/commit/c4422c1))
+
+### ❤️ Contributors
+
+- Mark Tamis ([@marktamis](https://github.com/marktamis))
+
 ## v4.2.1
 
 [compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.0...v4.2.1)
