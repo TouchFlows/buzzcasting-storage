@@ -3,7 +3,8 @@ name: Guard pin
 # Callers pin the shared scan to a commit, so a guard fix reaches them only when
 # the pin is bumped. This workflow compares the caller's pin with the commit of the
 # newest vX.Y.Z release tag and fails when they differ, which surfaces as a red
-# scheduled run and a notification to the repository's watchers.
+# scheduled run and a notification to the repository's watchers. Only plain
+# vX.Y.Z tags count, so prerelease tags such as v4.3.0-beta.1 are ignored.
 #
 # It deliberately does not compare against main: a docs or other non-guard commit
 # there used to invalidate every caller's pin, so every storage commit meant bumping
@@ -41,27 +42,25 @@ jobs:
             "https://raw.githubusercontent.com/${GUARD_REPO}/${GUARD_REF}/scripts/check-guard-pin.sh" \
             -o "$RUNNER_TEMP/check-guard-pin.sh"
       - name: Resolve the latest release tag to its commit
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Authenticated because the caller's token can read this public
-          # repository, and an unauthenticated schedule would share a 60-request
-          # hourly limit across every runner in the organisation.
-          tag=$(curl -fsSL --retry 3 \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GUARD_REPO}/tags?per_page=100" |
-            jq -r '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          # ls-remote, not the tags API: the API pages at 100 and this repository
+          # already has more tags than that, so a page could resolve an older tag.
+          git ls-remote --tags "https://github.com/${GUARD_REPO}.git" > "$RUNNER_TEMP/tags"
+          tag=$(awk '$2 !~ /\^\{\}$/ { print $2 }' "$RUNNER_TEMP/tags" |
+            sed 's#^refs/tags/##' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
+            sort -V | tail -1 || true)
           if [ -z "$tag" ]; then
             echo "guard-pin: ${GUARD_REPO} has no vX.Y.Z release tag to compare against" >&2
             exit 1
           fi
-          sha=$(curl -fsSL --retry 3 \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GUARD_REPO}/commits/${tag}" |
-            jq -r .sha)
+          # An annotated tag lists its commit as refs/tags/<tag>^{}; a lightweight
+          # tag points at the commit directly.
+          sha=$(awk -v ref="refs/tags/${tag}" '$2 == ref "^{}" { print $1 }' "$RUNNER_TEMP/tags")
+          if [ -z "$sha" ]; then
+            sha=$(awk -v ref="refs/tags/${tag}" '$2 == ref { print $1 }' "$RUNNER_TEMP/tags")
+          fi
           echo "guard release: ${tag} (${sha:0:7})"
           echo "GUARD_RELEASE_SHA=${sha}" >> "$GITHUB_ENV"
 
