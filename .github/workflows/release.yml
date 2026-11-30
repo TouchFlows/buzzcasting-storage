@@ -1,8 +1,9 @@
 name: Release
 
 # Publishes to npm via Trusted Publishing (OIDC) - no NPM_TOKEN secret involved.
-# Triggered by pushing a version tag, which `npm run release`'s `changelogen
-# --release && git push --follow-tags` already does locally. See
+# Triggered by pushing a version tag, which `pnpm run release` does locally via
+# `changelogen --release && scripts/push-release-tag.sh` (that script pushes
+# refs/tags/vX.Y.Z explicitly and verifies it peels to the release commit). See
 # documentation/release-process.md.
 
 on:
