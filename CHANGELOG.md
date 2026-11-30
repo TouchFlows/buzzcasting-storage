@@ -1,6 +1,24 @@
 # Changelog
 
 
+## v4.2.3
+
+[compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.2...v4.2.3)
+
+### 🚀 Enhancements
+
+- **guard-pin:** Fail when a scheduled slot produced no run ([a87855a](https://github.com/TouchFlows/buzzcasting-storage/commit/a87855a))
+
+### 🩹 Fixes
+
+- **release:** Push the version tag explicitly and verify it peels ([b19cd52](https://github.com/TouchFlows/buzzcasting-storage/commit/b19cd52))
+- **release:** Restore the 4.2.2 version in package.json ([c258645](https://github.com/TouchFlows/buzzcasting-storage/commit/c258645))
+- **release:** Refuse lightweight release tags and stray newer ones ([b7a1abb](https://github.com/TouchFlows/buzzcasting-storage/commit/b7a1abb))
+
+### ❤️ Contributors
+
+- Mark Tamis ([@marktamis](https://github.com/marktamis))
+
 ## v4.2.2
 
 [compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.1...v4.2.2)
