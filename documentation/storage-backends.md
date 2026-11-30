@@ -34,6 +34,18 @@ Only `DexieClient` has genuine hash support (`getHash`/`setHash`/`createHash`/`c
 
 `WindowClient` reads from global objects (`window.__bc.WidgetData`/`DashboardData`/`SlideData`/`PresentationData`/`Preferences`) declared in this package's own `declare global` block — but only `WidgetData` is actually initialized in its constructor (as `new Set()`); the others are read from but never initialized here, so `getDashboard`/`getSlide`/`getPresentation`/`getPreference` on this backend will throw/return `undefined` unless something else populates those globals first.
 
+## ❌ Why not PGlite
+
+Asked and answered once, so it does not get re-litigated: PGlite (Postgres compiled to WASM) is **not** a fourth backend option.
+
+- **The contract is 41 methods, not a driver swap.** `DexieClient` exposes 41 `get*`/`set*`/`delete*`/`clean*` methods with no shared interface (see above), and the backend needs a schema, migrations, the `messages`/`topics` join and cross-widget moderation writes. A PGlite backend is that whole layer rewritten in SQL.
+- **WASM payload.** PGlite's build is on the order of a few MB gzipped; this entire package is 63 KB (10 KB gzipped). It would be shipped per tenant through the CDN and instantiated on every cold start, on player devices that run for days.
+- **Multi-tab.** PGlite holds one connection per instance, so two open tabs over the same store need a worker plus leader election. Dexie already tolerates that case.
+- **CSP.** Presentation pages run under a nonce-based CSP. Compiling WASM typically requires `'wasm-unsafe-eval'` in `script-src`, i.e. a change to every tenant's policy before the backend could even start.
+- **Nothing here needs SQL.** Reads are by key or by `widget_id`, and de-dup is a `hashtable` lookup. There is no aggregation, relational query or transaction in the current pipeline for Postgres semantics to improve.
+
+**Reconsider only if** this store stops being a read cache and becomes an authoritative local replica - offline-first editing with real transactions and migrations, sharing a schema with the Postgres in `buzzcasting-backoffice`, or using `pgvector`/FTS on the device. That is a rewrite of the `manager`/`reader`/`widget` contract and a sync design, not another `STORAGE` value.
+
 ## Dexie schema (the only backend actually used in production)
 
 Current schema version: **19** (`src/storage/dexie.ts`), one Dexie database per tenant, named after `options.app`:
