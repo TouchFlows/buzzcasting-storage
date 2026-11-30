@@ -77,4 +77,28 @@ peeled="${after%% *}"
 [ "$peeled" != "none" ] || fail "$remote has $tag as a lightweight tag; CI would publish an unpeeled ref"
 [ "$peeled" = "$commit" ] || fail "$remote tag $tag peels to ${peeled:0:7}, not ${commit:0:7}"
 
-echo "release-tag: pushed $tag; $remote tag peels to ${commit:0:7}"
+# guard-pin resolves the newest vX.Y.Z tag on the remote to decide whether every
+# caller's pin is current, so a stray higher tag silently changes what twelve
+# repositories compare against. Right after the push, the release tag must be
+# that tag.
+tags=$(git ls-remote --tags "$remote") || fail "cannot read tags from $remote"
+newest=$(printf '%s\n' "$tags" | node -e '
+	const lines = require("node:fs").readFileSync(0, "utf8").split("\n");
+	let best = null;
+	let bestV = null;
+	for (const line of lines) {
+		const ref = line.split("\t")[1];
+		const m = ref && /^refs\/tags\/v(\d+)\.(\d+)\.(\d+)$/.exec(ref);
+		if (!m) continue;
+		const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+		const newer = !bestV || v[0] - bestV[0] || v[1] - bestV[1] || v[2] - bestV[2];
+		if (!bestV || newer > 0) {
+			best = ref;
+			bestV = v;
+		}
+	}
+	if (best) process.stdout.write(best);
+') || fail "cannot pick the newest release tag"
+[ "$newest" = "refs/tags/$tag" ] || fail "the newest release tag on $remote is ${newest#refs/tags/}, not $tag; guard-pin resolves that tag for every caller, so this release would not be the latest"
+
+echo "release-tag: pushed $tag; $remote tag peels to ${commit:0:7} and is the newest release tag"

@@ -5,8 +5,8 @@
 # Installed as a symlink into each repository's .git/hooks/pre-push by
 # install-hooks.sh, so the script's own location is resolved through the symlink
 # before the checker is looked for next to it. Git passes the refs being pushed
-# on stdin; this hook never reads them, it only inspects config, so it cannot
-# interfere with a push that has nothing to hide.
+# on stdin; they are read only to reject a release tag that is not an annotated
+# tag, so a push carrying no vX.Y.Z tag cannot be affected by that check.
 
 set -uo pipefail
 
@@ -29,6 +29,31 @@ if [ ! -f "$checker" ]; then
 	exit 0
 fi
 
+# Release tags are what release.yml publishes from, and the newest vX.Y.Z tag is
+# what guard-pin resolves to decide whether every caller's pin is current. A
+# lightweight tag is unpeelable, so it can shadow the real release tag in that
+# lookup and leave twelve repositories reading a pin against a commit that was
+# never released. Git hands this hook every ref it is about to push, whatever
+# produced it (`--tags`, a mirror, an explicit refspec), so refuse one here.
+tag_rc=0
+while IFS=' ' read -r _local_ref local_sha remote_ref _remote_sha; do
+	case "$remote_ref" in
+	refs/tags/v[0-9]*) ;;
+	*) continue ;;
+	esac
+	# An all-zero local sha is a deletion, which publishes nothing.
+	case "$local_sha" in
+	*[!0]*) ;;
+	*) continue ;;
+	esac
+	kind=$(git cat-file -t "$local_sha" 2>/dev/null)
+	if [ "$kind" != "tag" ]; then
+		echo "pre-push: push blocked. $remote_ref would be a ${kind:-missing} ref, not an annotated tag." >&2
+		echo "  release.yml publishes from that tag and guard-pin resolves it; create it with: git tag -a ${remote_ref#refs/tags/}" >&2
+		tag_rc=1
+	fi
+done
+
 # Scan the workspace that holds this repository, not just this one: a token in a
 # sibling repository is the same exposure, and the scan costs milliseconds.
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
@@ -41,7 +66,10 @@ rc=0
 bash "$checker" "$root" "$top" || rc=$?
 
 case "$rc" in
-0) exit 0 ;;
+0)
+	[ "$tag_rc" -eq 0 ] || exit 1
+	exit 0
+	;;
 1)
 	echo "pre-push: push blocked. Remove the credential shown above (a remote URL, or a tracked file) and revoke the token." >&2
 	exit 1

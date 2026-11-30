@@ -1,10 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const script = join(__dirname, "..", "scripts", "push-release-tag.sh");
+const hook = join(__dirname, "..", "scripts", "pre-push");
 
 // A throwaway repository with a bare `origin`, so the script's push and its
 // `ls-remote` readback run against a real remote rather than a stub.
@@ -78,6 +79,21 @@ describe("push release tag", () => {
 		expect(result.stderr).toContain("points at");
 	});
 
+	// guard-pin resolves the newest vX.Y.Z tag, so a stray higher tag would make
+	// every caller read stale against a commit that was never released.
+	it("refuses when a newer release tag is already on the remote", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("tag", "v1.0.1");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.1");
+		repo.git("tag", "-d", "v1.0.1");
+
+		const result = run(repo.work);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("the newest release tag on origin is v1.0.1");
+	});
+
 	it("does not overwrite a tag that already exists elsewhere on the remote", () => {
 		const repo = repository();
 		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
@@ -95,5 +111,58 @@ describe("push release tag", () => {
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("already has v1.0.0");
 		expect(remoteTag(repo.work, "v1.0.0")).toContain(tagged);
+	});
+});
+
+// The pre-push hook sees every ref a push would create, so it is the one place
+// that can stop a lightweight vX.Y.Z tag before it lands - whichever command
+// produced it.
+describe("pre-push release tag guard", () => {
+	function runHook(repo: string, lines: string) {
+		const dir = mkdtempSync(join(tmpdir(), "pre-push-stub-"));
+		writeFileSync(join(dir, "check-git-credentials.sh"), "#!/usr/bin/env bash\nexit 0\n");
+		const copied = join(dir, "pre-push");
+		copyFileSync(hook, copied);
+		// Run the hook itself: `git hook run` does not pass the ref lines on
+		// stdin, and stdin is exactly what this check reads.
+		return spawnSync("bash", [copied], {
+			cwd: repo,
+			encoding: "utf8",
+			input: lines,
+		});
+	}
+
+	const zeros = "0".repeat(40);
+
+	it("blocks a lightweight release tag", () => {
+		const repo = repository();
+		const sha = repo.git("rev-parse", "HEAD").trim();
+
+		const result = runHook(repo.work, `refs/tags/v1.0.0 ${sha} refs/tags/v1.0.0 ${zeros}\n`);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("would be a commit ref, not an annotated tag");
+	});
+
+	it("allows an annotated release tag and ignores branch refs", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		const tagSha = repo.git("rev-parse", "refs/tags/v1.0.0").trim();
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		const result = runHook(
+			repo.work,
+			`refs/heads/main ${head} refs/heads/main ${zeros}\nrefs/tags/v1.0.0 ${tagSha} refs/tags/v1.0.0 ${zeros}\n`,
+		);
+
+		expect(result.status).toBe(0);
+	});
+
+	it("allows deleting a release tag", () => {
+		const repo = repository();
+
+		const result = runHook(repo.work, `(delete) ${zeros} refs/tags/v1.0.0 ${zeros}\n`);
+
+		expect(result.status).toBe(0);
 	});
 });
