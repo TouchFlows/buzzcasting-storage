@@ -1,6 +1,22 @@
 # Changelog
 
 
+## v4.2.1
+
+[compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.0...v4.2.1)
+
+### 🩹 Fixes
+
+- **guard-pin:** Compare the pin with the latest release, not main ([73a2992](https://github.com/TouchFlows/buzzcasting-storage/commit/73a2992))
+
+### 📖 Documentation
+
+- **storage:** Record why PGlite is not a backend option ([b376f07](https://github.com/TouchFlows/buzzcasting-storage/commit/b376f07))
+
+### ❤️ Contributors
+
+- Mark Tamis ([@marktamis](https://github.com/marktamis))
+
 ## v4.2.0
 
 [compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.1.0...v4.2.0)
