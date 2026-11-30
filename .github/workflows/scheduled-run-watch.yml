@@ -1,0 +1,83 @@
+name: Scheduled run watch
+
+# A scheduled workflow that GitHub drops leaves no trace: no run, no red check,
+# so a missed slot looks the same as a healthy one. On 2026-11-30 the 06:17 UTC
+# guard-pin slot produced nothing all day and no repository reported it.
+#
+# This watchdog runs after the slot window has closed and fails when the watched
+# workflow produced no schedule-triggered run inside it, turning a dropped slot
+# into a red run. A late run is fine: the default 12h grace covers the delays
+# seen in practice (roughly nine hours), while a slot that never runs at all
+# still fails.
+#
+# Callers schedule it just after the window closes, and pass the pin they already
+# use for the guard:
+#   on:
+#     schedule: [{ cron: '17 18 * * *' }]
+#     workflow_dispatch:
+#   jobs:
+#     watch:
+#       uses: TouchFlows/buzzcasting-storage/.github/workflows/scheduled-run-watch.yml@<sha>
+#       with:
+#         guard-ref: <sha>
+#
+# Scheduled workflows only run from the default branch, so the caller file has
+# to be there; manual dispatch works from any branch.
+on:
+  workflow_call:
+    inputs:
+      guard-ref:
+        description: >-
+          Commit of TouchFlows/buzzcasting-storage to fetch this check from. Bump
+          it together with the pin it is checking.
+        type: string
+        required: false
+        default: main
+      workflow:
+        description: Workflow file whose schedule is watched, e.g. guard-pin.yml.
+        type: string
+        required: false
+        default: guard-pin.yml
+      slot:
+        description: UTC HH:MM of the watched schedule, matching its cron.
+        type: string
+        required: false
+        default: '06:17'
+      grace-hours:
+        description: >-
+          Hours after the slot in which a delayed run still counts as on time.
+          Schedule this workflow after the window closes.
+        type: number
+        required: false
+        default: 12
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  watch:
+    name: scheduled run watch
+    runs-on: ubuntu-latest
+    env:
+      GUARD_REPO: TouchFlows/buzzcasting-storage
+      GUARD_REF: ${{ inputs.guard-ref }}
+      WATCHED: ${{ inputs.workflow }}
+      SLOT: ${{ inputs.slot }}
+      GRACE: ${{ inputs.grace-hours }}
+    steps:
+      - name: Fetch the schedule check
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/${GUARD_REPO}/${GUARD_REF}/scripts/check-scheduled-run.sh" \
+            -o "$RUNNER_TEMP/check-scheduled-run.sh"
+
+      # Reads this repository's own schedule runs; a dropped slot fails here even
+      # though the watched workflow never ran to fail on its own.
+      - name: Check the slot produced a run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash "$RUNNER_TEMP/check-scheduled-run.sh" "$WATCHED" --slot "$SLOT" --grace-hours "$GRACE"
