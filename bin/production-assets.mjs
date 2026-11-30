@@ -26,7 +26,15 @@
  *    namespace, so nothing is renamed on the way out - the one thing the build must get right is
  *    that `dist/<slug>/<slug>.esm.js` exists.
  *
- * Usage: `buzzcasting-production-assets` in a tenant repo after `stencil build` (cwd = repo root).
+ * Tenants built with only a `www` output target (ksa-moh, aramco) have no `dist/<slug>` to check,
+ * so they pass `--www <slug>`: the same page rewrite and dead-reference guard, then the bundle
+ * check asserts `www/build/<slug>.esm.js` exists and that no page loads another tenant's
+ * `/build/<other>.esm.js`. That one is not hypothetical: ksa-moh's page named
+ * `/build/axagroup.esm.js` while its own build wrote `/build/ksa-moh.esm.js`, so the widget 404s
+ * on a correctly built site.
+ *
+ * Usage: `buzzcasting-production-assets` in a tenant repo after `stencil build` (cwd = repo root),
+ * or `buzzcasting-production-assets --www <slug>` in a www-only tenant.
  * Exit: 0 ready to publish, 1 something would 404 once deployed.
  */
 import { readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
@@ -48,6 +56,14 @@ export const FORBIDDEN = [
 	'cdn.buzzcasting.net/components/presentation/test/',
 	'cdn.buzzcasting.net/components/animate.css',
 ]
+
+function isFile(path) {
+	try {
+		return statSync(path).isFile()
+	} catch {
+		return false
+	}
+}
 
 function htmlFiles(dir, out = []) {
 	for (const entry of readdirSync(dir)) {
@@ -90,8 +106,19 @@ export function findPublishableBundle(distDir = DIST) {
  * Never throws for an ordinary "this build is not publishable" outcome: it reports and returns a
  * non-zero exit code, so a failing build reads as a build failure rather than a crash.
  */
-export function productionAssets({ cwd = process.cwd(), log = console.log, error = console.error } = {}) {
+export function productionAssets({
+	cwd = process.cwd(),
+	log = console.log,
+	error = console.error,
+	bundle = 'dist',
+	slug,
+} = {}) {
 	let failures = 0
+
+	if (bundle === 'www' && !slug) {
+		error('production-assets: --www needs the tenant slug, e.g. `buzzcasting-production-assets --www ksa-moh`')
+		return { exitCode: 1, rewritten: 0, files: 0 }
+	}
 
 	let files = []
 	try {
@@ -122,17 +149,41 @@ export function productionAssets({ cwd = process.cwd(), log = console.log, error
 		}
 	}
 
-	const { bundles, dirs } = findPublishableBundle(join(cwd, DIST))
-	if (bundles.length !== 1) {
-		error(
-			`production-assets: expected exactly one ${DIST}/<slug>/<slug>.esm.js, found ${bundles.length}` +
-				(dirs.length ? ` (directories: ${dirs.join(', ')})` : ` (no ${DIST}/ - run stencil build first)`),
-		)
-		failures++
+	if (bundle === 'www') {
+		const entry = `${slug}.esm.js`
+		const expected = join(cwd, WWW, 'build', entry)
+
+		if (!isFile(expected)) {
+			error(`production-assets: expected ${WWW}/build/${entry} - run stencil build first`)
+			failures++
+		} else {
+			log(`production-assets: publishable bundle ${WWW}/build/${entry}`)
+		}
+
+		// Stencil injects its own loader for the tenant entry, but a page may also name the
+		// bundle by hand. A page that loads another tenant's file finds nothing under this
+		// www/build/ and the widget never boots, so any other name is a deploy failure.
+		for (const file of files) {
+			for (const [, ref] of readFileSync(file, 'utf8').matchAll(/\/build\/([\w.-]+\.esm\.js)/g)) {
+				if (ref !== entry) {
+					error(`production-assets: ${file} loads /build/${ref}, not this tenant's /build/${entry}`)
+					failures++
+				}
+			}
+		}
 	} else {
-		log(
-			`production-assets: publishable bundle ${DIST}/${bundles[0]}/${bundles[0]}.esm.js -> /storage/customers/${bundles[0]}/`,
-		)
+		const { bundles, dirs } = findPublishableBundle(join(cwd, DIST))
+		if (bundles.length !== 1) {
+			error(
+				`production-assets: expected exactly one ${DIST}/<slug>/<slug>.esm.js, found ${bundles.length}` +
+					(dirs.length ? ` (directories: ${dirs.join(', ')})` : ` (no ${DIST}/ - run stencil build first)`),
+			)
+			failures++
+		} else {
+			log(
+				`production-assets: publishable bundle ${DIST}/${bundles[0]}/${bundles[0]}.esm.js -> /storage/customers/${bundles[0]}/`,
+			)
+		}
 	}
 
 	log(`production-assets: ${rewritten}/${files.length} file(s) rewritten to ${PROD}...`)
@@ -158,5 +209,7 @@ function invokedDirectly() {
 }
 
 if (invokedDirectly()) {
-	process.exit(productionAssets().exitCode)
+	const args = process.argv.slice(2)
+	const bundle = args[0] === '--www' ? 'www' : 'dist'
+	process.exit(productionAssets({ bundle, slug: bundle === 'www' ? args[1] : undefined }).exitCode)
 }

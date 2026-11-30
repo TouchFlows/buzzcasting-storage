@@ -25,10 +25,27 @@ function makeRepo({ html, bundle = true }: { html: string; bundle?: boolean }) {
 	return root;
 }
 
+/** A www-only tenant (ksa-moh, aramco): no dist target, bundle under www/build/. */
+function makeWwwRepo({ html, bundle = true }: { html: string; bundle?: boolean }) {
+	const root = mkdtempSync(join(tmpdir(), "production-assets-www-"));
+	roots.push(root);
+	mkdirSync(join(root, "www", "build"), { recursive: true });
+	writeFileSync(join(root, "www", "index.html"), html);
+	if (bundle) writeFileSync(join(root, "www", "build", "ksa-moh.esm.js"), "export{}");
+	return root;
+}
+
 function run(root: string) {
 	const log = vi.fn();
 	const error = vi.fn();
 	const result = productionAssets({ cwd: root, log, error });
+	return { ...result, logged: log.mock.calls.flat().join("\n"), errors: error.mock.calls.flat().join("\n") };
+}
+
+function runWww(root: string, slug: string | undefined) {
+	const log = vi.fn();
+	const error = vi.fn();
+	const result = productionAssets({ cwd: root, log, error, bundle: "www", slug });
 	return { ...result, logged: log.mock.calls.flat().join("\n"), errors: error.mock.calls.flat().join("\n") };
 }
 
@@ -89,6 +106,50 @@ describe("productionAssets", () => {
 		expect(result.errors).toContain("expected exactly one dist/<slug>/<slug>.esm.js, found 0");
 	});
 
+	it("www mode passes when the built page loads its own tenant bundle", () => {
+		const root = makeWwwRepo({ html: '<script type="module" src="/build/ksa-moh.esm.js"></script>' });
+
+		const result = runWww(root, "ksa-moh");
+
+		expect(result.exitCode).toBe(0);
+		expect(result.logged).toContain("publishable bundle www/build/ksa-moh.esm.js");
+	});
+
+	it("www mode still rewrites the dev app URL", () => {
+		const root = makeWwwRepo({
+			html: '<script type="module" src="http://localhost:3333/build/buzzcasting-app.esm.js"></script>',
+		});
+
+		expect(runWww(root, "ksa-moh").rewritten).toBe(1);
+	});
+
+	it("www mode fails when the page loads another tenant's bundle", () => {
+		const root = makeWwwRepo({ html: '<script type="module" src="/build/axagroup.esm.js"></script>' });
+
+		const result = runWww(root, "ksa-moh");
+
+		expect(result.exitCode).toBe(1);
+		expect(result.errors).toContain("loads /build/axagroup.esm.js");
+	});
+
+	it("www mode fails when the tenant bundle was not built", () => {
+		const root = makeWwwRepo({ html: "<html></html>", bundle: false });
+
+		const result = runWww(root, "ksa-moh");
+
+		expect(result.exitCode).toBe(1);
+		expect(result.errors).toContain("expected www/build/ksa-moh.esm.js");
+	});
+
+	it("www mode refuses to guess the tenant slug", () => {
+		const root = makeWwwRepo({ html: "<html></html>" });
+
+		const result = runWww(root, undefined);
+
+		expect(result.exitCode).toBe(1);
+		expect(result.errors).toContain("--www needs the tenant slug");
+	});
+
 	it("fails when the page is missing, rather than passing an empty scan", () => {
 		const root = makeRepo({ html: "<html></html>" });
 		rmSync(join(root, "www"), { recursive: true, force: true });
@@ -127,6 +188,15 @@ describe("the bin, run the way a tenant's postbuild runs it", () => {
 
 		expect(run1.status).toBe(1);
 		expect(run1.stderr).toContain("expected exactly one dist/<slug>/<slug>.esm.js");
+	});
+
+	it("takes www mode and the tenant slug from argv", () => {
+		const root = makeWwwRepo({ html: '<script type="module" src="/build/ksa-moh.esm.js"></script>' });
+
+		const run1 = spawnSync(process.execPath, [bin, "--www", "ksa-moh"], { cwd: root, encoding: "utf8" });
+
+		expect(run1.status).toBe(0);
+		expect(run1.stdout).toContain("publishable bundle www/build/ksa-moh.esm.js");
 	});
 
 	it("still runs when reached through a symlink, as node_modules/.bin does", () => {
