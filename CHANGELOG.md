@@ -1,6 +1,18 @@
 # Changelog
 
 
+## v4.2.0
+
+[compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.1.0...v4.2.0)
+
+### 🚀 Enhancements
+
+- **bin:** Check the bundle of a www-only tenant ([f1030ad](https://github.com/TouchFlows/buzzcasting-storage/commit/f1030ad))
+
+### ❤️ Contributors
+
+- Mark Tamis ([@marktamis](https://github.com/marktamis))
+
 ## v4.0.0
 
 [compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v3.22.2...v4.0.0)
