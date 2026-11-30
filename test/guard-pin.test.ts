@@ -27,26 +27,28 @@ function caller(workflowRef: string, guardRef: string | null): string {
 	return `${lines.join("\n")}\n`;
 }
 
-function check(content: string, main: string) {
+function check(content: string, release: string) {
 	const dir = mkdtempSync(join(tmpdir(), "guard-pin-"));
 	const file = join(dir, "secret-scan.yml");
 	writeFileSync(file, content);
-	return spawnSync("bash", [script, file, main], { encoding: "utf8" });
+	return spawnSync("bash", [script, file, release], { encoding: "utf8" });
 }
 
 describe("guard pin", () => {
-	it("passes when the pin is the guard's main", () => {
+	it("passes when the pin is the latest release", () => {
 		const result = check(caller(pinned, pinned), pinned);
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("current");
 	});
 
-	it("fails when the guard has moved on, and says how to bump", () => {
+	// A commit on main that is not a release (docs, chores) must not make every
+	// caller's pin stale: only a new vX.Y.Z tag moves the reference.
+	it("fails only when a newer release exists, and says how to bump", () => {
 		const result = check(caller(pinned, pinned), moved);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("pinned aaaaaaa");
-		expect(result.stderr).toContain("main is bbbbbbb");
-		expect(result.stderr).toContain("gh api repos/TouchFlows/buzzcasting-storage/commits/main");
+		expect(result.stderr).toContain("latest release is bbbbbbb");
+		expect(result.stderr).toContain("gh api repos/TouchFlows/buzzcasting-storage/commits/");
 	});
 
 	// The two references moving apart is worse than either being old: the

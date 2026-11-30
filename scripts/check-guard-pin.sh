@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Fail when a repository's shared secret-scan pin lags the guard's main.
+# Fail when a repository's shared secret-scan pin lags the latest release.
 #
 # A caller pins both the reusable workflow and the guard it fetches to one commit,
-# which is what stops a change on the guard's main from running in other
-# repositories' CI. The cost is that a guard fix does not reach those repositories
-# until the pin is bumped, and nothing about a green build says the pin is old.
-# This makes that visible: it compares the pinned commit with the guard's current
-# main and fails when they differ.
+# which is what stops an unreviewed commit from running in other repositories' CI.
+# The cost is that a guard fix does not reach those repositories until the pin is
+# bumped, and nothing about a green build says the pin is old.
 #
-# Usage: check-guard-pin.sh <caller-workflow> <guard-main-sha>
+# This compares the pinned commit with the commit of the newest `vX.Y.Z` tag, not
+# with the guard's main: main also carries docs and other non-guard commits, and
+# comparing against it made every one of those invalidate every caller's pin.
+# A pin is therefore current until a new release is tagged.
+#
+# Usage: check-guard-pin.sh <caller-workflow> <guard-release-sha>
 # Exit: 0 current, 1 stale, 2 malformed pin (including a missing pin).
 set -uo pipefail
 
 file="${1:-}"
-main="${2:-}"
-if [ -z "$file" ] || [ -z "$main" ]; then
-	echo "usage: check-guard-pin.sh <caller-workflow> <guard-main-sha>" >&2
+release="${2:-}"
+if [ -z "$file" ] || [ -z "$release" ]; then
+	echo "usage: check-guard-pin.sh <caller-workflow> <guard-release-sha>" >&2
 	exit 2
 fi
 if [ ! -f "$file" ]; then
@@ -41,13 +44,13 @@ if [ "$guard_ref" != "$pinned" ]; then
 	echo "  they must match, or old logic runs against new scripts" >&2
 	exit 2
 fi
-if [ "$pinned" = "$main" ]; then
+if [ "$pinned" = "$release" ]; then
 	echo "check-guard-pin: current (${pinned:0:7})"
 	exit 0
 fi
 
-echo "check-guard-pin: pinned ${pinned:0:7}; the guard's main is ${main:0:7}" >&2
+echo "check-guard-pin: pinned ${pinned:0:7}; the latest release is ${release:0:7}" >&2
 echo "  this repository is running an older guard. bump both references in $file:" >&2
-echo "    gh api repos/TouchFlows/buzzcasting-storage/commits/main --jq .sha" >&2
+echo "    gh api repos/TouchFlows/buzzcasting-storage/commits/<latest vX.Y.Z tag> --jq .sha" >&2
 echo "  then put that SHA after secret-scan.yml@ and in guard-ref" >&2
 exit 1
