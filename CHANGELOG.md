@@ -1,6 +1,10 @@
 # Changelog
 
 
+## v4.2.4
+
+[compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.3...v4.2.4)
+
 ## v4.2.3
 
 [compare changes](https://github.com/TouchFlows/buzzcasting-storage/compare/v4.2.2...v4.2.3)
