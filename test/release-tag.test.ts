@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,6 +38,34 @@ function remoteTag(work: string, tag: string) {
 		encoding: "utf8",
 	});
 }
+
+// changelogen's --release creates a GitHub release when it finds a token. If the
+// tag is not on the remote yet, GitHub creates it from the default branch - a
+// lightweight tag at the pre-release commit. That is the stray v4.2.2/v4.2.3
+// tag that failed release.yml, so the release path must keep it off GitHub.
+describe("release script", () => {
+	const root = join(__dirname, "..");
+	const scripts = (
+		JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+			scripts: Record<string, string>;
+		}
+	).scripts;
+
+	it("keeps changelogen away from GitHub releases", () => {
+		expect(scripts.release).toContain("changelogen --release --no-github");
+		expect(scripts.release).toContain("push-release-tag.sh");
+	});
+
+	it("does not release from the changelog preview script", () => {
+		expect(scripts.changelog).toBe("changelogen");
+	});
+
+	it("has release.yml refuse a tag that is not annotated", () => {
+		const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
+		expect(workflow).toContain("Verify the pushed tag is annotated");
+		expect(workflow).toContain('"$kind" != "tag"');
+	});
+});
 
 describe("push release tag", () => {
 	it("pushes the branch and the annotated tag, then verifies the peeled commit", () => {

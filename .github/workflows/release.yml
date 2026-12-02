@@ -31,6 +31,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm run test
+      # A lightweight vX.Y.Z tag is what a stray release left on this repo twice:
+      # the tag pointed at main before the release commit was pushed, so the
+      # published source would never have matched the tag. Refuse it before npm
+      # sees it, whatever created it.
+      - name: Verify the pushed tag is annotated
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kind=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq .object.type)
+          if [ "$kind" != "tag" ]; then
+            echo "Tag $GITHUB_REF_NAME is a $kind ref, not an annotated tag - refusing to publish."
+            echo "Create it with: git tag -a $GITHUB_REF_NAME && git push origin refs/tags/$GITHUB_REF_NAME"
+            exit 1
+          fi
       - name: Verify tag matches package.json version
         run: |
           PKG_VERSION="v$(node -p "require('./package.json').version")"
