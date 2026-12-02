@@ -44,7 +44,7 @@
 		"test:coverage": "vitest --coverage"
 	},
 	"dependencies": {
-		"buzzcasting-utils": "^1.14.2",
+		"buzzcasting-utils": "^1.14.6",
 		"dexie": "^4.4.7",
 		"idb-keyval": "^6.3.0",
 		"ndjson-readablestream": "^1.4.0"

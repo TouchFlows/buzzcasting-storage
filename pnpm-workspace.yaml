@@ -17,3 +17,6 @@ globalShims:
   deno: auto
   node: auto
   pnpm: auto
+
+minimumReleaseAgeExclude:
+  - buzzcasting-utils@1.14.6

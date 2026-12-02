@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       buzzcasting-utils:
-        specifier: ^1.14.2
-        version: 1.14.2
+        specifier: ^1.14.6
+        version: 1.14.6
       dexie:
         specifier: ^4.4.7
         version: 4.4.7
@@ -946,8 +946,8 @@ packages:
     resolution: {integrity: sha512-tjwM5exMg6BGRI+kNmTntNsvdZS1X8BFYS6tnJ2hdH0kVxM6/eVZ2xy+FqStSWvYmtfFMDLIxurorHwDKfDz5Q==}
     engines: {node: '>=18'}
 
-  buzzcasting-utils@1.14.2:
-    resolution: {integrity: sha512-HF8aUw7sjnn2CYZRHZp0neBmP3RLr0VYDUKg1D8OSsVskF/I+JBD2Y2Bp2LT+qRODFPQIbtc5n0+mIlKx1p+wQ==}
+  buzzcasting-utils@1.14.6:
+    resolution: {integrity: sha512-TqhLaDGqVmWNzFDrIVbHPZByiSNBOr/a9gU/DeaNWA7wZNhi6dtZB9HdfaLKXMVm99I5y21ac+QXcvnb7wg/HA==}
 
   c12@3.0.4:
     resolution: {integrity: sha512-t5FaZTYbbCtvxuZq9xxIruYydrAGsJ+8UdP0pZzMiK2xl/gNiSOy0OxhLzHUEEb0m1QXYqfzfvyIFEmz/g9lqg==}
@@ -3572,7 +3572,7 @@ snapshots:
     dependencies:
       run-applescript: 7.0.0
 
-  buzzcasting-utils@1.14.2: {}
+  buzzcasting-utils@1.14.6: {}
 
   c12@3.0.4:
     dependencies:
