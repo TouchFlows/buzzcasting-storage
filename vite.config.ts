@@ -60,7 +60,9 @@ export default defineConfig({
 		dts({ insertTypesEntry: true }),
 	],
 	test: {
-		include: ["test/**/*.test.ts"],
+		// scripts/check-age-gate.unit.mjs is the canonical copy of the unit test the
+		// consumer repos run; it runs here too so the canonical copy cannot rot.
+		include: ["test/**/*.test.ts", "scripts/**/*.unit.mjs"],
 		environment: "node",
 		coverage: {
 			provider: "v8",

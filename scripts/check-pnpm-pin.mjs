@@ -512,8 +512,8 @@ async function checkCopies() {
 // CHECK_PNPM_PIN_API overrides every fetch in the unit test, which points it at
 // a dead port to hold the "cannot fetch" behaviour.
 function canonicalApi(canonicalPath) {
-	return process.env.CHECK_PNPM_PIN_API
-		?? `https://api.github.com/repos/${CANONICAL_REPO}/contents/${canonicalPath}?ref=main`;
+	const url = `https://api.github.com/repos/${CANONICAL_REPO}/contents/${canonicalPath}?ref=main`;
+	return process.env.CHECK_PNPM_PIN_API ?? url;
 }
 
 function canonicalUrl(canonicalPath) {

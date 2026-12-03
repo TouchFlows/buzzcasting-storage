@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { packageManagerVersion, pinnedVersions, scriptDigest } from "../scripts/check-pnpm-pin.mjs";
+import { packageManagerVersion, pinnedVersions, scriptDigest, sourceDigest } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-pnpm-pin.mjs");
 
@@ -85,6 +85,38 @@ describe("scriptDigest", () => {
 
 	it("changes with the content", () => {
 		expect(scriptDigest("const a = 1;\n")).not.toBe(scriptDigest("const a = 2;\n"));
+	});
+});
+
+// The age gate and its unit test are copied into every repo, and each repo's
+// eslint formats them differently, so those two compare on tokens. A changed
+// value, call or operator must still read as drift.
+describe("sourceDigest", () => {
+	it("ignores comments, whitespace, quote style, semicolons and trailing commas", () => {
+		const strict = "const a = { b: \"x\", c: 1 };\nfunction f(x) {\n\treturn x + \"y\";\n}\n";
+		const loose = "const a = {b: 'x', c: 1,}\nfunction f (x) {\n  return x + 'y'\n}\n";
+		expect(sourceDigest(loose)).toBe(sourceDigest(strict));
+	});
+
+	it("ignores a header comment that differs between copies", () => {
+		expect(sourceDigest("// one repo's header\nconst a = 1;\n")).toBe(
+			sourceDigest("/* another repo's header */\nconst a = 1;\n"),
+		);
+	});
+
+	it("ignores arrow-parameter parens and quote style inside a template", () => {
+		/* the interpolation marker is built, so this fixture is not itself a template */
+		const marker = "$" + "{";
+		const parens = `items.map((item) => \`${marker}item.name}@${marker}item.v.join(" || ")}\`)\n`;
+		const bare = `items.map(item => \`${marker}item.name}@${marker}item.v.join(' || ')}\`)\n`;
+		expect(sourceDigest(bare)).toBe(sourceDigest(parens));
+	});
+
+	it("changes when a value or a call changes", () => {
+		expect(sourceDigest("const a = 1;\n")).not.toBe(sourceDigest("const a = 2;\n"));
+		expect(sourceDigest("expect(releaseAgePolicy(y).ok)\n")).not.toBe(
+			sourceDigest("expect(releaseAgePolicy(y).minutes)\n"),
+		);
 	});
 });
 
