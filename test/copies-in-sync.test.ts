@@ -1,7 +1,9 @@
-import { spawnSync } from "node:child_process";
+import type { AddressInfo } from "node:net";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { siblingSources } from "../scripts/check-copies-in-sync.mjs";
@@ -36,7 +38,52 @@ function siblingsFixture(): string {
 function checkSiblings(dir: string) {
 	return spawnSync(process.execPath, [script], {
 		encoding: "utf8",
-		env: { ...process.env, CHECK_COPIES_SIBLINGS_DIR: dir },
+		env: { ...process.env, CHECK_COPIES_SIBLINGS_DIR: dir, CHECK_COPIES_ORIGIN: "", COPIES_TOKEN: "" },
+	});
+}
+
+// The retry path needs a fetch that fails, so the check is pointed at a local
+// server through CHECK_COPIES_ORIGIN. Only buzzcasting-utils is public, so a run
+// with no token fetches its three files and skips the four private repos.
+async function originServer(statusFor: (url: string, attempt: number) => number) {
+	const attempts = new Map<string, number>();
+	const server = createServer((request, response) => {
+		const url = request.url ?? "";
+		const attempt = (attempts.get(url) ?? 0) + 1;
+		attempts.set(url, attempt);
+		const status = statusFor(url, attempt);
+		if (status !== 200) {
+			response.writeHead(status).end("no");
+			return;
+		}
+		response.writeHead(200, { "content-type": "text/plain" });
+		response.end(readFileSync(join(__dirname, "..", "scripts", basename(url)), "utf8"));
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+	const { port } = server.address() as AddressInfo;
+	return {
+		origin: `http://127.0.0.1:${port}`,
+		attempts,
+		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+	};
+}
+
+// spawnSync would block this process's event loop, and the server under test runs
+// in it, so the fetch would never be answered; spawn keeps both sides alive.
+function checkOrigin(origin: string) {
+	return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+		const child = spawn(process.execPath, [script], {
+			env: { ...process.env, CHECK_COPIES_ORIGIN: origin, CHECK_COPIES_SIBLINGS_DIR: "", COPIES_TOKEN: "" },
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk;
+		});
+		child.stderr.on("data", (chunk) => {
+			stderr += chunk;
+		});
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
 	});
 }
 
@@ -73,7 +120,7 @@ describe("check-copies-in-sync", () => {
 		const result = checkSiblings(siblingsFixture());
 
 		expect(result.status).toBe(0);
-		expect(result.stdout).toContain("5 siblings match");
+		expect(result.stdout).toContain("5 of 5 siblings compared, all match");
 	});
 
 	// The case the storage-side check exists for: the canonical file moved here
@@ -103,5 +150,35 @@ describe("check-copies-in-sync", () => {
 		expect(result.stderr).toContain("could not read");
 		expect(result.stderr).toContain("buzzcasting-app");
 		expect(result.stderr).toContain("was not compared, so the check fails");
+	});
+});
+
+// A fetch error says nothing about the bytes, so one failed request must not fail
+// the job; a permanent one still must, and only after every attempt.
+describe("fetch failures", () => {
+	it("retries a transient error instead of failing on the first attempt", async () => {
+		const server = await originServer((_url, attempt) => (attempt === 1 ? 502 : 200));
+		try {
+			const result = await checkOrigin(server.origin);
+
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain("1 of 5 siblings compared, all match");
+			expect([...server.attempts.values()]).toEqual([2, 2, 2]);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("fails once the error persists across every attempt", async () => {
+		const server = await originServer(() => 502);
+		try {
+			const result = await checkOrigin(server.origin);
+
+			expect(result.status).toBe(2);
+			expect(result.stderr).toContain("could not read");
+			expect([...server.attempts.values()]).toEqual([3, 3, 3]);
+		} finally {
+			await server.close();
+		}
 	});
 });

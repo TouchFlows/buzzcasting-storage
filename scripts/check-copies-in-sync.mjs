@@ -30,6 +30,11 @@
  * Usage:
  *   node scripts/check-copies-in-sync.mjs
  *
+ * A sibling that errors is retried, because a reset connection or a 5xx from the
+ * CDN says nothing about the bytes; only the last attempt decides. A green run
+ * always states how many of the five were actually compared, so a repo left
+ * unchecked is visible in the passing line and not only in an annotation.
+ *
  * Exit codes:
  *   0  every sibling that was read matches this repo's copies (a private repo
  *      without COPIES_TOKEN is reported as not compared, not as a match)
@@ -38,7 +43,9 @@
  *
  * CHECK_COPIES_SIBLINGS_DIR points at a local directory of sibling checkouts
  * (<dir>/<repo>/scripts/...) instead of fetching them, which is how the drift
- * path is tested without the network.
+ * path is tested without the network. CHECK_COPIES_ORIGIN replaces
+ * https://raw.githubusercontent.com and https://api.github.com, which is how the
+ * retry path is tested against a server that fails on purpose.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -99,11 +106,13 @@ export function siblingSources(hasToken) {
 }
 
 function rawUrl(repo, file) {
-	return `https://raw.githubusercontent.com/${OWNER}/${repo}/main/${file}`;
+	const origin = process.env.CHECK_COPIES_ORIGIN || "https://raw.githubusercontent.com";
+	return `${origin}/${OWNER}/${repo}/main/${file}`;
 }
 
 function apiUrl(repo, file) {
-	return `https://api.github.com/repos/${OWNER}/${repo}/contents/${file}?ref=main`;
+	const origin = process.env.CHECK_COPIES_ORIGIN || "https://api.github.com";
+	return `${origin}/repos/${OWNER}/${repo}/contents/${file}?ref=main`;
 }
 
 async function fetchText(url, token) {
@@ -166,7 +175,10 @@ async function main() {
 			let lastError = null;
 			// Both reads sit behind a cache: raw's CDN keeps serving the previous
 			// main for a minute after a sibling push, which would read as drift on
-			// the copy that just landed. A local checkout has no such lag.
+			// the copy that just landed, so different bytes get the longer wait. An
+			// error says nothing about the bytes at all -- a reset connection or a
+			// 5xx can pass on the next attempt -- so it is retried sooner rather
+			// than failing the job on the first one.
 			const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR ? 1 : 3;
 			for (let attempt = 1; attempt <= attempts; attempt += 1) {
 				try {
@@ -179,11 +191,8 @@ async function main() {
 				if (theirs !== null && theirs === mine.get(file)) {
 					break;
 				}
-				if (!lastError && attempt < attempts) {
-					await new Promise((resolve) => setTimeout(resolve, 2_000));
-				}
-				if (lastError) {
-					break;
+				if (attempt < attempts) {
+					await new Promise((resolve) => setTimeout(resolve, lastError ? 250 : 2_000));
 				}
 			}
 			if (theirs === null) {
@@ -209,14 +218,17 @@ async function main() {
 		process.exit(EXIT_UNUSABLE);
 	}
 
+	// The count goes in the passing line, not only in an annotation: a run that
+	// compared one of five is not the same green as one that compared all five.
 	const compared = plan.length - unverified.length;
+	const tally = `${compared} of ${plan.length} siblings compared`;
 	if (drifted.length === 0) {
-		const suffix = unverified.length === 0 ? "" : `; ${unverified.length} not compared`;
-		console.log(`check-copies-in-sync: ok (${compared} ${compared === 1 ? "sibling matches" : "siblings match"}${suffix})`);
+		const tail = unverified.length === 0 ? "" : `; not compared: ${unverified.join(", ")}`;
+		console.log(`check-copies-in-sync: ok (${tally}, all match${tail})`);
 		process.exit(EXIT_OK);
 	}
 
-	console.error(`check-copies-in-sync: ${drifted.length} ${drifted.length === 1 ? "copy is" : "copies are"} not the ones this repo runs`);
+	console.error(`check-copies-in-sync: ${drifted.length} ${drifted.length === 1 ? "copy is" : "copies are"} not the ones this repo runs (${tally})`);
 	const byRepo = new Map();
 	for (const { repo, file, theirs, mine: canonical } of drifted) {
 		if (!byRepo.has(repo)) {
