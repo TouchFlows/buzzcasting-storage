@@ -12,6 +12,11 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+
+      # fails before the pnpm setup step when a workflow's pnpm/action-setup
+      # version disagrees with package.json's packageManager (that setup step
+      # would otherwise die with "Multiple versions of pnpm specified")
+      - run: node scripts/check-pnpm-pin.mjs
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

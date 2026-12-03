@@ -39,6 +39,7 @@
 		"check:credentials": "bash scripts/check-git-credentials.sh",
 		"check:credentials:history": "bash scripts/check-git-credentials.sh --history",
 		"check:age-gate": "node scripts/check-age-gate.mjs",
+		"check:pnpm-pin": "node scripts/check-pnpm-pin.mjs",
 		"install:gitleaks": "bash scripts/install-gitleaks.sh",
 		"test": "vitest --run",
 		"test:watch": "vitest",
