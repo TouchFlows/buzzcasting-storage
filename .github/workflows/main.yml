@@ -2,6 +2,12 @@ name: Main
 
 on: [push, pull_request]
 
+# A newer push to the same branch makes the run in flight obsolete; without this
+# every push kept its own run, including a queued macOS leg, until it finished.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   main:
     name: ${{ matrix.os }}
