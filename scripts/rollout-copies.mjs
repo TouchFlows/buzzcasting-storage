@@ -1,0 +1,244 @@
+#!/usr/bin/env node
+/**
+ * rollout-copies.mjs - one command for a canonical wave.
+ *
+ * A change to a shared script lands in buzzcasting-storage first, because every
+ * other repo's `--copies` compares against this repo's main. The wave that
+ * follows is the same six steps every time: sync each checkout, commit, push,
+ * and for buzzcasting-utils go through a scratch branch because its main requires
+ * the secret scan to have passed on the commit. Doing that by hand is how a repo
+ * gets forgotten, so this runs the sequence and stops at the first failure
+ * instead of pushing half a wave.
+ *
+ * Usage:
+ *   node scripts/rollout-copies.mjs             sync, commit and push every repo
+ *   node scripts/rollout-copies.mjs --dry-run   report which copies differ, change nothing
+ *
+ * Run it from buzzcasting-storage after the canonical change is already on main:
+ * `--sync` reads the published files, so an uncommitted or unpushed edit would be
+ * compared against the version it is meant to replace.
+ *
+ * Exit codes:
+ *   0  every repo landed, or there was nothing to do
+ *   1  a step failed (the message names the repo and the command)
+ *   2  this checkout is not ready for a wave
+ *
+ * Requires `gh` on PATH for the scratch-branch wait, and GITHUB_TOKEN to lift the
+ * anonymous rate limit on the contents API when the six syncs run.
+ */
+
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+import { SHARED_FILES } from "./check-pnpm-pin.mjs";
+
+const EXIT_OK = 0;
+const EXIT_FAILED = 1;
+const EXIT_UNUSABLE = 2;
+
+// Every checkout that carries the shared scripts, in the order a wave updates
+// them: the app pushes its own commit, then `backup` follows it, since backup is
+// a second checkout of the same remote.
+export const WAVE = [
+	{ name: "buzzcasting-utils", dir: "../buzzcasting-utils", push: "scratch" },
+	{ name: "buzzcasting-sncf", dir: "../customers/sncf", push: "main" },
+	{ name: "buzzcasting-axa", dir: "../axa", push: "main" },
+	{ name: "buzzcasting-axagroup", dir: "../axagroup", push: "main" },
+	{ name: "buzzcasting-app", dir: "../buzzcasting-app", push: "main" },
+	{ name: "backup", dir: "../backup", push: "follow" },
+];
+
+// Only utils has a required status check on main, so only utils needs the
+// scratch branch and the wait.
+const REQUIRED_CHECK = "Secret scan";
+const BRANCH = "ci/copies-wave";
+const POLL_ATTEMPTS = 40;
+const POLL_MS = 15_000;
+
+/**
+ * Run one command and fail the wave when it does.
+ *
+ * @param {{ status: number | null, stdout: string, stderr: string }} result
+ * @param {string} what a description for the error
+ * @returns {{ status: number | null, stdout: string, stderr: string }} the result
+ */
+function must(result, what) {
+	if (result.status !== 0) {
+		throw new Error(`${what} failed: ${(result.stderr || result.stdout).trim()}`);
+	}
+	return result;
+}
+
+/**
+ * Wait for the required check on a scratch branch, then let the caller fast
+ * forward main.
+ *
+ * @param {object} options
+ * @param {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string }} options.run
+ * @param {string} options.dir the repo checkout
+ * @param {string} options.head the commit the scratch branch was just pushed for
+ * @param {(message: string) => void} options.log
+ * @param {() => Promise<void>} options.sleep
+ * @param {number} [options.attempts] how many polls before giving up
+ * @returns {Promise<string>} the conclusion that let the wave continue
+ */
+export async function waitForCheck({ run, dir, head, log, sleep, attempts = POLL_ATTEMPTS }) {
+	for (let attempt = 1; attempt <= attempts; attempt += 1) {
+		const result = must(
+			run("gh", ["run", "list", "--branch", BRANCH, "--workflow", REQUIRED_CHECK, "--limit", "1", "--json", "status,conclusion,headSha"], dir),
+			"gh run list",
+		);
+		const [latest] = JSON.parse(result.stdout || "[]");
+		// A leftover branch carries the previous wave's run, and that run may be a
+		// failure that would stop this wave before its own run even appears. Only a
+		// run for the commit just pushed counts.
+		if (latest?.headSha !== head) {
+			log(`  waiting for a run of ${head.slice(0, 7)} on ${BRANCH} (attempt ${attempt}/${attempts})`);
+			await sleep();
+			continue;
+		}
+		if (latest.status === "completed") {
+			if (latest.conclusion !== "success") {
+				throw new Error(`${REQUIRED_CHECK} on ${BRANCH} finished ${latest.conclusion}`);
+			}
+			return latest.conclusion;
+		}
+		log(`  waiting for ${REQUIRED_CHECK} on ${BRANCH} (attempt ${attempt}/${attempts})`);
+		await sleep();
+	}
+	throw new Error(`${REQUIRED_CHECK} did not finish on ${BRANCH}; main was not updated`);
+}
+
+/**
+ * Sync every checkout, commit what changed and push it.
+ *
+ * The runner is injected so the sequence can be tested without touching GitHub.
+ *
+ * @param {object} options
+ * @param {string} options.storageDir the buzzcasting-storage checkout
+ * @param {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} options.run
+ * @param {(message: string) => void} [options.log]
+ * @param {() => Promise<void>} [options.sleep]
+ * @param {typeof WAVE} [options.repos]
+ * @param {boolean} [options.dryRun] report the drift instead of repairing it
+ * @returns {Promise<{ updated: string[], clean: string[], dryRun: boolean }>} the outcome
+ */
+export async function rollout({ storageDir, run, log = () => {}, sleep, repos = WAVE, dryRun = false }) {
+	const status = must(run("git", ["status", "--porcelain", "--", ...SHARED_FILES], storageDir), "git status");
+	if (status.stdout.trim() !== "") {
+		throw new Error("the shared files have uncommitted changes here; commit and push them before a wave");
+	}
+	must(run("git", ["fetch", "origin"], storageDir), "git fetch");
+	const head = must(run("git", ["rev-parse", "HEAD"], storageDir), "git rev-parse HEAD").stdout.trim();
+	const upstream = must(run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
+	if (head !== upstream) {
+		throw new Error(`HEAD ${head.slice(0, 7)} is not origin/main ${upstream.slice(0, 7)}; push the canonical change first`);
+	}
+
+	const message = `chore(scripts): sync the shared scripts from buzzcasting-storage@${head.slice(0, 7)}`;
+	const updated = [];
+	const clean = [];
+
+	for (const repo of repos) {
+		const dir = path.resolve(storageDir, repo.dir);
+		const syncArgs = dryRun ? [path.join(storageDir, "scripts/check-pnpm-pin.mjs"), "--copies", dir] : [path.join(storageDir, "scripts/check-pnpm-pin.mjs"), "--sync", dir];
+		const synced = run(process.execPath, syncArgs, storageDir);
+		// 0 is "already canonical", 1 is "wrote files" for --sync and "differs" for
+		// --copies; 2 means the check could not read the canonical files at all.
+		if (synced.status === EXIT_UNUSABLE) {
+			throw new Error(`${repo.name}: could not read the canonical files\n${synced.stderr.trim()}`);
+		}
+		if (synced.status !== EXIT_OK && synced.status !== EXIT_FAILED) {
+			throw new Error(`${repo.name}: sync exited ${synced.status}\n${synced.stderr.trim()}`);
+		}
+		if (synced.status === EXIT_OK) {
+			log(`${repo.name}: already canonical`);
+			clean.push(repo.name);
+			continue;
+		}
+		if (dryRun) {
+			log(`${repo.name}: differs`);
+			updated.push(repo.name);
+			continue;
+		}
+
+		if (repo.push === "follow") {
+			// backup shares buzzcasting-app's remote, so it takes the pushed commit
+			// rather than making one of its own; committing first would only be
+			// thrown away by the reset.
+			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
+			must(run("git", ["reset", "--hard", "origin/main"], dir), `${repo.name}: adopt origin/main`);
+			log(`${repo.name}: adopted origin/main`);
+			updated.push(repo.name);
+			continue;
+		}
+
+		must(run("git", ["add", "-A", "--", ...SHARED_FILES], dir), `${repo.name}: git add`);
+		const staged = run("git", ["diff", "--cached", "--quiet"], dir);
+		if (staged.status === 0) {
+			log(`${repo.name}: nothing staged after the sync`);
+			clean.push(repo.name);
+			continue;
+		}
+		must(run("git", ["commit", "-m", message], dir), `${repo.name}: git commit`);
+
+		if (repo.push === "main") {
+			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
+		} else if (repo.push === "scratch") {
+			const commit = must(run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
+			// Replace any branch an interrupted wave left behind instead of letting a
+			// non-fast-forward rejection block this one; the branch is disposable and
+			// only exists to carry the commit through the required check.
+			must(run("git", ["push", "--force", "origin", `HEAD:refs/heads/${BRANCH}`], dir), `${repo.name}: push scratch branch`);
+			await waitForCheck({ run, dir, head: commit, log, sleep });
+			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
+			must(run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
+			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
+			run("git", ["push", "origin", "--delete", BRANCH], dir);
+		}
+		log(`${repo.name}: pushed`);
+		updated.push(repo.name);
+	}
+
+	return { updated, clean, dryRun };
+}
+
+function defaultRun() {
+	return (command, args, cwd) => {
+		const result = spawnSync(command, args, { cwd, encoding: "utf8", env: process.env });
+		return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+	};
+}
+
+async function main() {
+	const storageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+	const dryRun = process.argv.includes("--dry-run");
+	try {
+		const { updated, clean, dryRun: preview } = await rollout({
+			storageDir,
+			run: defaultRun(),
+			log: (message) => console.log(`rollout-copies: ${message}`),
+			sleep: () => new Promise((resolve) => setTimeout(resolve, POLL_MS)),
+			dryRun,
+		});
+		if (preview) {
+			console.log(`rollout-copies: ${updated.length} would change, ${clean.length} already canonical`);
+		} else if (updated.length === 0) {
+			console.log("rollout-copies: nothing to do; every checkout is canonical");
+		} else {
+			console.log(`rollout-copies: ${updated.join(", ")} updated`);
+		}
+		process.exit(EXIT_OK);
+	} catch (error) {
+		console.error(`rollout-copies: ${error.message}`);
+		process.exit(EXIT_FAILED);
+	}
+}
+
+const invokedDirectly = /rollout-copies\.mjs$/.test(process.argv[1] ?? "");
+
+if (invokedDirectly) {
+	await main();
+}
