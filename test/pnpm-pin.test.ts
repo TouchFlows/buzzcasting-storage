@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { packageManagerVersion, pinnedVersions } from "../scripts/check-pnpm-pin.mjs";
+import { packageManagerVersion, pinnedVersions, scriptDigest } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-pnpm-pin.mjs");
 
@@ -70,6 +70,21 @@ describe("pinnedVersions", () => {
 		expect(pinnedVersions(text)).toEqual([]);
 		/* actions/setup-node's own `with:` block must not be read as the action's */
 		expect(pinnedVersions(workflow(null).replace("node-version: '22'", "version: 9.9.9"))).toEqual([]);
+	});
+});
+
+// Keeps the copies in step: each repo's CI compares its script with the
+// canonical one from buzzcasting-storage@main, so a checkout that rewrote line
+// endings must not read as drift, and any real change must read as drift.
+describe("scriptDigest", () => {
+	it("ignores line endings and a trailing newline", () => {
+		const lf = "a\nb\n";
+		expect(scriptDigest("a\r\nb\r\n")).toBe(scriptDigest(lf));
+		expect(scriptDigest("a\nb")).toBe(scriptDigest(lf));
+	});
+
+	it("changes with the content", () => {
+		expect(scriptDigest("const a = 1;\n")).not.toBe(scriptDigest("const a = 2;\n"));
 	});
 });
 

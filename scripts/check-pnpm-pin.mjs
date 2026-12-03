@@ -20,23 +20,31 @@
  * A workflow with no `version:` key is the only accepted shape.
  *
  * Usage:
- *   node scripts/check-pnpm-pin.mjs [repoDir]
+ *   node scripts/check-pnpm-pin.mjs [repoDir]     the pin rule above
+ *   node scripts/check-pnpm-pin.mjs --copies      this copy against the canonical one
  *
  * Exit codes:
- *   0  no workflow pins a version, or every pin matches packageManager
- *   1  a workflow passes `version:` to pnpm/action-setup
+ *   0  no workflow passes a version to pnpm/action-setup (--copies: the copy
+ *      matches the canonical file, or the canonical file could not be fetched)
+ *   1  a workflow passes `version:` to pnpm/action-setup (--copies: this copy
+ *      has drifted from the canonical file)
  *   2  the check could not run (no package.json, no pnpm packageManager)
  *
  * This file is copied into every pnpm repo; buzzcasting-storage/scripts holds
- * the canonical version. Keep the copies in step.
+ * the canonical version. `--copies` fetches that canonical file over https
+ * (storage is public, so no token is needed) and fails when the two differ,
+ * which is how a copy that was edited in place, or one a rollout missed, gets
+ * caught instead of running quietly out of step.
  *
  * The parsing helpers are exported so the unit test can hold them directly; the
  * check only runs when this file is the entry point.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const EXIT_OK = 0;
 const EXIT_MISMATCH = 1;
@@ -46,6 +54,11 @@ const EXIT_UNUSABLE = 2;
 // path.join would print a Windows checkout's `.github\\workflows\\test.yml`.
 const WORKFLOW_PREFIX = ".github/workflows";
 const WORKFLOW_DIR = path.join(".github", "workflows");
+
+// buzzcasting-storage is public, so every copy can fetch the canonical script
+// without a token and fail when it has drifted from what this repo runs.
+const CANONICAL_URL
+	= "https://raw.githubusercontent.com/TouchFlows/buzzcasting-storage/main/scripts/check-pnpm-pin.mjs";
 
 /**
  * The pnpm version `package.json` pins, or null when it pins none.
@@ -182,11 +195,74 @@ function main() {
 	process.exit(EXIT_MISMATCH);
 }
 
+/**
+ * Hash of a script's text, insensitive to line endings and a trailing newline,
+ * so a Windows checkout that rewrote CRLF still counts as the same copy.
+ *
+ * @param {string} text
+ * @returns {string} bytes of the normalized text, as hex
+ */
+export function scriptDigest(text) {
+	return createHash("sha256")
+		.update(text.replace(/\r\n/g, "\n").trimEnd())
+		.digest("hex");
+}
+
+async function checkCopies() {
+	const self = fileURLToPath(import.meta.url);
+	const localPath = path.join(path.dirname(self), "check-pnpm-pin.mjs");
+	const repoName = path.basename(path.resolve(path.dirname(self), ".."));
+
+	// raw.githubusercontent serves main through a CDN that stays stale for a few
+	// minutes, which would read as drift right after a rollout; the query string
+	// is a cache key, so this always sees the pushed content.
+	const requestUrl = `${CANONICAL_URL}?t=${Date.now()}`;
+	let upstream;
+	try {
+		const response = await fetch(requestUrl, {
+			signal: AbortSignal.timeout(10_000),
+			headers: { "user-agent": "check-pnpm-pin" },
+		});
+		if (!response.ok) {
+			throw new Error(`${response.status} ${response.statusText}`);
+		}
+		upstream = await response.text();
+	} catch (error) {
+		// A network outage must not block a push, but it must not pass silently
+		// either: the message says the copy was not compared.
+		console.error(
+			`check-pnpm-pin: ${repoName}: could not fetch ${CANONICAL_URL} (${error.message}); copy not compared`,
+		);
+		process.exit(EXIT_OK);
+	}
+
+	const mine = scriptDigest(readFileSync(localPath, "utf8"));
+	const canonical = scriptDigest(upstream);
+	if (mine === canonical) {
+		console.log(
+			`check-pnpm-pin: ${repoName}: ok (this copy matches buzzcasting-storage@main, ${canonical.slice(0, 12)})`,
+		);
+		process.exit(EXIT_OK);
+	}
+
+	console.error(`check-pnpm-pin: ${repoName}: this copy has drifted from the canonical script`);
+	console.error(`  here            ${mine.slice(0, 12)}  scripts/check-pnpm-pin.mjs`);
+	console.error(`  canonical       ${canonical.slice(0, 12)}  ${CANONICAL_URL}`);
+	console.error("");
+	console.error("Copy buzzcasting-storage's scripts/check-pnpm-pin.mjs over this one;");
+	console.error("the canonical copy is the only place the logic is edited.");
+	process.exit(EXIT_MISMATCH);
+}
+
 // Importing this file (the unit test) must not run the check: match the entry
 // point by name rather than by resolved path, so symlinks and `node scripts/…`
 // from any cwd all agree.
 const invokedDirectly = /check-pnpm-pin\.mjs$/.test(process.argv[1] ?? "");
 
 if (invokedDirectly) {
-	main();
+	if (process.argv.includes("--copies")) {
+		await checkCopies();
+	} else {
+		main();
+	}
 }
