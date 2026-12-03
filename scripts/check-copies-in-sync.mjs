@@ -15,10 +15,12 @@
  * sibling, then re-run. That is why the pull_request run is a notice rather than
  * a gate that can be satisfied before merging.
  *
- * buzzcasting-app is private, so the job's own GITHUB_TOKEN cannot read it: the
- * job passes a COPIES_TOKEN secret with contents: read on the sibling repos. A
- * sibling that cannot be read fails the check, for the same reason `--copies`
- * refuses to count an unfetched copy as a matching one.
+ * A job's own GITHUB_TOKEN is scoped to its repo: against a sibling it answers
+ * 404, and anonymously the contents API hits the rate limit. The job therefore
+ * passes a COPIES_TOKEN secret with contents: read on the five sibling repos,
+ * buzzcasting-app included because it is private. A sibling that cannot be read
+ * fails the check, for the same reason `--copies` refuses to count an unfetched
+ * copy as a matching one.
  *
  * Usage:
  *   node scripts/check-copies-in-sync.mjs
@@ -83,12 +85,14 @@ async function readSibling(repo, file) {
 	return fetchSibling(`https://api.github.com/repos/${OWNER}/${repo}/contents/${file}?ref=main`);
 }
 
-// COPIES_TOKEN first: the job's own token is scoped to this repo, and app is
-// private. The contents API is used rather than raw.githubusercontent because
-// right after a sibling push the CDN can still serve the previous main, which
-// would read as drift on the copy that just landed.
+// COPIES_TOKEN first: the job's own token is scoped to this repo. An unset
+// secret arrives as an empty string, so find the first non-empty one rather
+// than ?? , which would send an empty bearer token. The contents API is used
+// rather than raw.githubusercontent because right after a sibling push the CDN
+// can still serve the previous main, which would read as drift on the copy that
+// just landed.
 async function fetchSibling(url) {
-	const token = process.env.COPIES_TOKEN ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+	const token = [process.env.COPIES_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_TOKEN].find(Boolean);
 	const response = await fetch(url, {
 		signal: AbortSignal.timeout(10_000),
 		headers: {
@@ -147,7 +151,8 @@ async function main() {
 			console.error(`check-copies-in-sync: could not read ${OWNER}/${repo} ${file} (${lastError?.message ?? "no response"})`);
 		}
 		console.error("a sibling that could not be read was not compared, so the check fails");
-		console.error("buzzcasting-app is private: the job needs COPIES_TOKEN with contents: read on the sibling repos");
+		console.error("the job needs COPIES_TOKEN with contents: read on all five sibling repos:");
+		console.error("a 404 means the token cannot see that repo, 403 means the anonymous rate limit");
 		process.exit(EXIT_UNUSABLE);
 	}
 

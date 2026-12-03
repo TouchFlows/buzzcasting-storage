@@ -47,7 +47,9 @@ jobs:
       - name: Compare every sibling against these copies
         run: node scripts/check-copies-in-sync.mjs
         env:
-          # buzzcasting-app is private, so the job's own token is not enough;
-          # this secret needs contents: read on the five sibling repos
+          # a job's token is scoped to this repo (404 against a sibling), and
+          # anonymously the API rate limit answers 403; this secret needs
+          # contents: read on all five sibling repos, app included since it is
+          # private
           COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
