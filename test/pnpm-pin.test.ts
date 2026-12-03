@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { packageManagerVersion, pinnedVersions, scriptDigest, sourceDigest } from "../scripts/check-pnpm-pin.mjs";
+import { packageManagerVersion, pinnedVersions, scriptDigest } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-pnpm-pin.mjs");
 
@@ -88,35 +88,64 @@ describe("scriptDigest", () => {
 	});
 });
 
-// The age gate and its unit test are copied into every repo, and each repo's
-// eslint formats them differently, so those two compare on tokens. A changed
-// value, call or operator must still read as drift.
-describe("sourceDigest", () => {
-	it("ignores comments, whitespace, quote style, semicolons and trailing commas", () => {
-		const strict = "const a = { b: \"x\", c: 1 };\nfunction f(x) {\n\treturn x + \"y\";\n}\n";
-		const loose = "const a = {b: 'x', c: 1,}\nfunction f (x) {\n  return x + 'y'\n}\n";
-		expect(sourceDigest(loose)).toBe(sourceDigest(strict));
+// Comparing is the point of --copies, so a copy that differs must fail. A
+// fixture repo and a local canonical directory keep the drift path offline.
+const SHARED_FILES = [
+	"scripts/check-pnpm-pin.mjs",
+	"scripts/check-age-gate.mjs",
+	"scripts/check-age-gate.unit.mjs",
+];
+
+function copiesFixture(): { repo: string; canonical: string } {
+	const root = mkdtempSync(join(tmpdir(), "copies-"));
+	const repo = join(root, "repo");
+	const canonical = join(root, "canonical");
+	for (const dir of [repo, canonical]) {
+		mkdirSync(join(dir, "scripts"), { recursive: true });
+		for (const file of SHARED_FILES) {
+			copyFileSync(join(__dirname, "..", file), join(dir, file));
+		}
+	}
+	return { repo, canonical };
+}
+
+function checkCopies(repo: string, canonical: string) {
+	return spawnSync(process.execPath, [script, "--copies", repo], {
+		encoding: "utf8",
+		env: { ...process.env, CHECK_PNPM_PIN_CANONICAL_DIR: canonical },
+	});
+}
+
+describe("--copies", () => {
+	it("passes when every copy matches the canonical files", () => {
+		const { repo, canonical } = copiesFixture();
+
+		const result = checkCopies(repo, canonical);
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("3 copies match");
 	});
 
-	it("ignores a header comment that differs between copies", () => {
-		expect(sourceDigest("// one repo's header\nconst a = 1;\n")).toBe(
-			sourceDigest("/* another repo's header */\nconst a = 1;\n"),
-		);
+	it("fails with exit 1 and names the file a copy has drifted from", () => {
+		const { repo, canonical } = copiesFixture();
+		const drifted = join(canonical, "scripts/check-age-gate.mjs");
+		writeFileSync(drifted, readFileSync(drifted, "utf8").replace("EXIT_UNUSABLE = 2", "EXIT_UNUSABLE = 3"));
+
+		const result = checkCopies(repo, canonical);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("drifted");
+		expect(result.stderr).toContain("scripts/check-age-gate.mjs");
 	});
 
-	it("ignores arrow-parameter parens and quote style inside a template", () => {
-		/* the interpolation marker is built, so this fixture is not itself a template */
-		const marker = "$" + "{";
-		const parens = `items.map((item) => \`${marker}item.name}@${marker}item.v.join(" || ")}\`)\n`;
-		const bare = `items.map(item => \`${marker}item.name}@${marker}item.v.join(' || ')}\`)\n`;
-		expect(sourceDigest(bare)).toBe(sourceDigest(parens));
-	});
+	it("fails with exit 2 when a copy is missing", () => {
+		const { repo, canonical } = copiesFixture();
+		unlinkSync(join(repo, "scripts/check-age-gate.unit.mjs"));
 
-	it("changes when a value or a call changes", () => {
-		expect(sourceDigest("const a = 1;\n")).not.toBe(sourceDigest("const a = 2;\n"));
-		expect(sourceDigest("expect(releaseAgePolicy(y).ok)\n")).not.toBe(
-			sourceDigest("expect(releaseAgePolicy(y).minutes)\n"),
-		);
+		const result = checkCopies(repo, canonical);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("has no scripts/check-age-gate.unit.mjs");
 	});
 });
 
@@ -160,12 +189,10 @@ describe("check-pnpm-pin", () => {
 	// A copy that was never compared must not count as matching: the API can be
 	// rate-limited or unreachable, and a green step in that case would say two
 	// files agree when nobody looked.
-	it("--copies fails when the canonical script cannot be fetched", () => {
-		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null) });
-		const result = spawnSync(process.execPath, [script, "--copies", dir], {
-			encoding: "utf8",
-			env: { ...process.env, CHECK_PNPM_PIN_API: "http://127.0.0.1:9/check-pnpm-pin.mjs" },
-		});
+	it("--copies fails when the canonical files cannot be read", () => {
+		const { repo } = copiesFixture();
+		const result = checkCopies(repo, join(tmpdir(), "copies-no-such-directory"));
+
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("could not fetch");
 		expect(result.stderr).toContain("was not compared");
