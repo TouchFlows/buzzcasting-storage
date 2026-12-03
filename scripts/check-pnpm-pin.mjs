@@ -56,9 +56,14 @@ const WORKFLOW_PREFIX = ".github/workflows";
 const WORKFLOW_DIR = path.join(".github", "workflows");
 
 // buzzcasting-storage is public, so every copy can fetch the canonical script
-// without a token and fail when it has drifted from what this repo runs.
+// and fail when it has drifted from what this repo runs. The contents API is
+// used rather than raw.githubusercontent because that one is served through a
+// CDN that keeps serving the previous main for minutes -- right after a rollout
+// it would report every copy as drifted.
+const CANONICAL_API
+	= "https://api.github.com/repos/TouchFlows/buzzcasting-storage/contents/scripts/check-pnpm-pin.mjs?ref=main";
 const CANONICAL_URL
-	= "https://raw.githubusercontent.com/TouchFlows/buzzcasting-storage/main/scripts/check-pnpm-pin.mjs";
+	= "https://github.com/TouchFlows/buzzcasting-storage/blob/main/scripts/check-pnpm-pin.mjs";
 
 /**
  * The pnpm version `package.json` pins, or null when it pins none.
@@ -213,15 +218,18 @@ async function checkCopies() {
 	const localPath = path.join(path.dirname(self), "check-pnpm-pin.mjs");
 	const repoName = path.basename(path.resolve(path.dirname(self), ".."));
 
-	// raw.githubusercontent serves main through a CDN that stays stale for a few
-	// minutes, which would read as drift right after a rollout; the query string
-	// is a cache key, so this always sees the pushed content.
-	const requestUrl = `${CANONICAL_URL}?t=${Date.now()}`;
+	// A token lifts the anonymous rate limit; any token can read a public repo,
+	// and CI passes the job's own.
+	const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
 	let upstream;
 	try {
-		const response = await fetch(requestUrl, {
+		const response = await fetch(CANONICAL_API, {
 			signal: AbortSignal.timeout(10_000),
-			headers: { "user-agent": "check-pnpm-pin" },
+			headers: {
+				"accept": "application/vnd.github.raw",
+				"user-agent": "check-pnpm-pin",
+				...(token ? { authorization: `Bearer ${token}` } : {}),
+			},
 		});
 		if (!response.ok) {
 			throw new Error(`${response.status} ${response.statusText}`);
