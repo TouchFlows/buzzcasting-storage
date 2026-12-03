@@ -218,35 +218,31 @@ async function checkCopies() {
 	const localPath = path.join(path.dirname(self), "check-pnpm-pin.mjs");
 	const repoName = path.basename(path.resolve(path.dirname(self), ".."));
 
-	// A token lifts the anonymous rate limit; any token can read a public repo,
-	// and CI passes the job's own.
-	const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
-	let upstream;
-	try {
-		const response = await fetch(CANONICAL_API, {
-			signal: AbortSignal.timeout(10_000),
-			headers: {
-				"accept": "application/vnd.github.raw",
-				"user-agent": "check-pnpm-pin",
-				...(token ? { authorization: `Bearer ${token}` } : {}),
-			},
-		});
-		if (!response.ok) {
-			throw new Error(`${response.status} ${response.statusText}`);
+	const mine = scriptDigest(readFileSync(localPath, "utf8"));
+	let canonical = null;
+	for (let attempt = 1; attempt <= 3; attempt += 1) {
+		try {
+			canonical = scriptDigest(await fetchCanonical());
+		} catch (error) {
+			// A network outage must not block a push, but it must not pass
+			// silently either: the message says the copy was not compared.
+			console.error(
+				`check-pnpm-pin: ${repoName}: could not fetch ${CANONICAL_URL} (${error.message}); copy not compared`,
+			);
+			process.exit(EXIT_OK);
 		}
-		upstream = await response.text();
-	} catch (error) {
-		// A network outage must not block a push, but it must not pass silently
-		// either: the message says the copy was not compared.
-		console.error(
-			`check-pnpm-pin: ${repoName}: could not fetch ${CANONICAL_URL} (${error.message}); copy not compared`,
-		);
-		process.exit(EXIT_OK);
+		if (canonical === mine) {
+			break;
+		}
+		// For a few seconds after a push the contents API can still answer with
+		// the previous main, which would read as drift on the repo that just
+		// pushed; a real difference survives all three attempts.
+		if (attempt < 3) {
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+		}
 	}
 
-	const mine = scriptDigest(readFileSync(localPath, "utf8"));
-	const canonical = scriptDigest(upstream);
-	if (mine === canonical) {
+	if (canonical === mine) {
 		console.log(
 			`check-pnpm-pin: ${repoName}: ok (this copy matches buzzcasting-storage@main, ${canonical.slice(0, 12)})`,
 		);
@@ -260,6 +256,24 @@ async function checkCopies() {
 	console.error("Copy buzzcasting-storage's scripts/check-pnpm-pin.mjs over this one;");
 	console.error("the canonical copy is the only place the logic is edited.");
 	process.exit(EXIT_MISMATCH);
+}
+
+// A token lifts the anonymous rate limit; any token can read a public repo, and
+// CI passes the job's own.
+async function fetchCanonical() {
+	const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+	const response = await fetch(CANONICAL_API, {
+		signal: AbortSignal.timeout(10_000),
+		headers: {
+			"accept": "application/vnd.github.raw",
+			"user-agent": "check-pnpm-pin",
+			...(token ? { authorization: `Bearer ${token}` } : {}),
+		},
+	});
+	if (!response.ok) {
+		throw new Error(`${response.status} ${response.statusText}`);
+	}
+	return response.text();
 }
 
 // Importing this file (the unit test) must not run the check: match the entry
