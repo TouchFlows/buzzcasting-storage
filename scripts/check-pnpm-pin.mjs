@@ -441,6 +441,7 @@ async function syncCopies() {
 		} catch (error) {
 			console.error(`check-pnpm-pin: ${repoName}: could not fetch ${canonicalUrl(file)} (${error?.message ?? "no response"})`);
 			console.error(`  ${file} was not written, so the sync is incomplete`);
+			console.error("  set GITHUB_TOKEN (any token reads the public canonical repo) and retry");
 			process.exit(EXIT_UNUSABLE);
 		}
 		const local = path.join(repoDir, file);
