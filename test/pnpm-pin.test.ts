@@ -4,26 +4,41 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { packageManagerVersion, pinnedVersions, scriptDigest } from "../scripts/check-pnpm-pin.mjs";
+import { copyStep, packageManagerVersion, pinnedVersions, scriptDigest } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-pnpm-pin.mjs");
 
 // The step shape the workflows actually carry, so the indentation scan is
 // exercised against real YAML rather than a convenient string.
-function workflow(pin: string | null): string {
-	const lines = [
-		"jobs:",
-		"  main:",
-		"    steps:",
-		"      - uses: actions/checkout@v4",
+interface WorkflowShape {
+	copies?: "before" | "after" | "none";
+	token?: boolean;
+}
+
+// The copy check's own step: present by default, token by default, before the
+// setup step -- the shape every repo's workflow is held to.
+function copyBlock(token: boolean): string[] {
+	return [
+		"      - run: node scripts/check-pnpm-pin.mjs --copies",
+		...(token ? ["        env:", `          GITHUB_TOKEN: \${{ github.token }}`] : []),
 		"",
-		"      - name: 'Setup pnpm'",
-		"        uses: pnpm/action-setup@v4",
 	];
+}
+
+function workflow(pin: string | null, shape: WorkflowShape = {}): string {
+	const { copies = "before", token = true } = shape;
+	const lines = ["jobs:", "  main:", "    steps:", "      - uses: actions/checkout@v4", ""];
+	if (copies === "before") {
+		lines.push(...copyBlock(token));
+	}
+	lines.push("      - name: 'Setup pnpm'", "        uses: pnpm/action-setup@v4");
 	if (pin !== null) {
 		lines.push("        with:", `          ${pin}`);
 	}
 	lines.push("", "      - uses: actions/setup-node@v4", "        with:", "          node-version: '22'");
+	if (copies === "after") {
+		lines.push("", ...copyBlock(token));
+	}
 	return `${lines.join("\n")}\n`;
 }
 
@@ -60,7 +75,8 @@ describe("packageManagerVersion", () => {
 
 describe("pinnedVersions", () => {
 	it("finds the version passed to the action, quoted or prefixed", () => {
-		expect(pinnedVersions(workflow("version: 12.15.0"))).toEqual([{ line: 9, raw: "12.15.0", version: "12.15.0" }]);
+		/* the copies step now sits above the setup step, which moves the pin to 13 */
+		expect(pinnedVersions(workflow("version: 12.15.0"))).toEqual([{ line: 13, raw: "12.15.0", version: "12.15.0" }]);
 		expect(pinnedVersions(workflow("version: '11.5.2'"))[0].version).toBe("11.5.2");
 		expect(pinnedVersions(workflow("version: \"pnpm@12.15.0\""))[0].version).toBe("12.15.0");
 	});
@@ -70,6 +86,55 @@ describe("pinnedVersions", () => {
 		expect(pinnedVersions(text)).toEqual([]);
 		/* actions/setup-node's own `with:` block must not be read as the action's */
 		expect(pinnedVersions(workflow(null).replace("node-version: '22'", "version: 9.9.9"))).toEqual([]);
+	});
+});
+
+describe("copyStep", () => {
+	it("finds the step and the token it passes", () => {
+		expect(copyStep(workflow(null))).toEqual({ line: 6, token: true });
+	});
+
+	it("reports a step with no token, and no step at all", () => {
+		expect(copyStep(workflow(null, { token: false }))).toEqual({ line: 6, token: false });
+		expect(copyStep(workflow(null, { copies: "none" }))).toBeNull();
+	});
+});
+
+// The check only guards a copy if its own step runs, and a step that reads the
+// API without a token goes red on a fork pull request -- so the workflow text is
+// held to both, not just the copy bytes.
+describe("the --copies step in the workflow", () => {
+	it("fails when no workflow runs it", () => {
+		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null, { copies: "none" }) });
+
+		const result = check(dir);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("no workflow runs");
+	});
+
+	it("fails when it sits after pnpm/action-setup", () => {
+		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null, { copies: "after" }) });
+
+		const result = check(dir);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("sits after pnpm/action-setup");
+	});
+
+	it("fails when it passes no token", () => {
+		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null, { token: false }) });
+
+		const result = check(dir);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("passes no GITHUB_TOKEN");
+	});
+
+	it("passes when it runs before the setup with a token", () => {
+		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null) });
+
+		expect(check(dir).status).toBe(0);
 	});
 });
 
@@ -161,7 +226,7 @@ describe("check-pnpm-pin", () => {
 	it("fails even when the pin currently matches packageManager", () => {
 		const result = check(fixture("pnpm@12.15.0", { "test.yml": workflow("version: 12.15.0") }));
 		expect(result.status).toBe(1);
-		expect(result.stderr).toContain(".github/workflows/test.yml:9");
+		expect(result.stderr).toContain(".github/workflows/test.yml:13");
 	});
 
 	// The exact break of 2026-12-03: packageManager moved to 12.15.0 while every
@@ -169,7 +234,7 @@ describe("check-pnpm-pin", () => {
 	it("fails on a stale pin and names the file, line and version", () => {
 		const result = check(fixture("pnpm@12.15.0", { "test.yml": workflow("version: 11.5.2") }));
 		expect(result.status).toBe(1);
-		expect(result.stderr).toContain(".github/workflows/test.yml:9");
+		expect(result.stderr).toContain(".github/workflows/test.yml:13");
 		expect(result.stderr).toContain("version: 11.5.2");
 		expect(result.stderr).toContain("Delete the `version:` key");
 	});
