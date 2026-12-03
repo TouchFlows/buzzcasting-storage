@@ -21,6 +21,13 @@ const SIBLINGS = [
 	"buzzcasting-axagroup",
 	"buzzcasting-app",
 ];
+const WORKFLOWS: Record<string, string> = {
+	"buzzcasting-utils": ".github/workflows/main.yml",
+	"buzzcasting-sncf": ".github/workflows/age-gate.yml",
+	"buzzcasting-axa": ".github/workflows/age-gate.yml",
+	"buzzcasting-axagroup": ".github/workflows/age-gate.yml",
+	"buzzcasting-app": ".github/workflows/test.yml",
+};
 
 // Five checkouts of this repo's copies, which is what the check sees once the
 // copies are in step. CHECK_COPIES_SIBLINGS_DIR keeps it offline.
@@ -28,9 +35,14 @@ function siblingsFixture(): string {
 	const root = mkdtempSync(join(tmpdir(), "siblings-"));
 	for (const repo of SIBLINGS) {
 		mkdirSync(join(root, repo, "scripts"), { recursive: true });
+		mkdirSync(join(root, repo, ".github", "workflows"), { recursive: true });
 		for (const file of FILES) {
 			copyFileSync(join(__dirname, "..", file), join(root, repo, file));
 		}
+		writeFileSync(
+			join(root, repo, WORKFLOWS[repo]),
+			"jobs:\n  age-gate:\n    steps:\n      - run: node scripts/check-pnpm-pin.mjs --copies\n",
+		);
 	}
 	return root;
 }
@@ -57,7 +69,12 @@ async function originServer(statusFor: (url: string, attempt: number) => number)
 			return;
 		}
 		response.writeHead(200, { "content-type": "text/plain" });
-		response.end(readFileSync(join(__dirname, "..", "scripts", basename(url)), "utf8"));
+		const name = basename(url);
+		if (name.endsWith(".yml")) {
+			response.end("jobs:\n  age-gate:\n    steps:\n      - run: node scripts/check-pnpm-pin.mjs --copies\n");
+			return;
+		}
+		response.end(readFileSync(join(__dirname, "..", "scripts", name), "utf8"));
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
 	const { port } = server.address() as AddressInfo;
@@ -138,6 +155,21 @@ describe("check-copies-in-sync", () => {
 		expect(result.stderr).toContain("1 copy is");
 	});
 
+	// Without the step a repo compares nothing and its CI stays green, so a step
+	// that disappears is as bad as a copy that differs.
+	it("fails when a sibling's workflow stops running the copy check", () => {
+		const siblings = siblingsFixture();
+		writeFileSync(
+			join(siblings, "buzzcasting-sncf", WORKFLOWS["buzzcasting-sncf"]),
+			"jobs:\n  age-gate:\n    steps:\n      - run: pnpm test\n",
+		);
+
+		const result = checkSiblings(siblings);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("buzzcasting-sncf: .github/workflows/age-gate.yml does not run check-pnpm-pin.mjs --copies");
+	});
+
 	// A local checkout that is absent is a real error, not the private-repo skip:
 	// the check must not report a sibling it never read as matching.
 	it("fails with exit 2 when a sibling cannot be read", () => {
@@ -163,7 +195,8 @@ describe("fetch failures", () => {
 
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain("1 of 5 siblings compared, all match");
-			expect([...server.attempts.values()]).toEqual([2, 2, 2]);
+			// three copies plus the workflow, each fetched twice
+			expect([...server.attempts.values()]).toEqual([2, 2, 2, 2]);
 		} finally {
 			await server.close();
 		}
@@ -176,9 +209,9 @@ describe("fetch failures", () => {
 
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("could not read");
-			expect([...server.attempts.values()]).toEqual([3, 3, 3]);
+			expect([...server.attempts.values()]).toEqual([3, 3, 3, 3]);
 		} finally {
 			await server.close();
 		}
-	});
+	}, 20_000);
 });

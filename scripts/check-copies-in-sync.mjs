@@ -79,6 +79,20 @@ const SHARED_FILES = [
 	"scripts/check-age-gate.unit.mjs",
 ];
 
+// The workflow in each repo that runs the copy check. A copy nobody compares is
+// a copy that drifts unseen, so a repo whose workflow stops running it fails
+// here too -- deleting the step would otherwise make that repo's CI green
+// forever.
+const COPY_WORKFLOW = {
+	"buzzcasting-utils": ".github/workflows/main.yml",
+	"buzzcasting-sncf": ".github/workflows/age-gate.yml",
+	"buzzcasting-axa": ".github/workflows/age-gate.yml",
+	"buzzcasting-axagroup": ".github/workflows/age-gate.yml",
+	"buzzcasting-app": ".github/workflows/test.yml",
+};
+
+const COPY_STEP = "check-pnpm-pin.mjs --copies";
+
 // The repos an anonymous read cannot reach. Only utils is public.
 const PRIVATE_REPOS = new Set([
 	"buzzcasting-sncf",
@@ -134,22 +148,47 @@ async function fetchText(url, token) {
  * A sibling's copy, from a local checkout when one is given.
  *
  * @param {{ repo: string, source: "public" | "token" | "skipped" }} sibling
- * @param {string} file path inside the repo, as listed in SHARED_FILES
+ * @param {string} repoPath path inside the repo, as listed in SHARED_FILES
  * @param {string | undefined} token COPIES_TOKEN, when there is one
  * @returns {Promise<string>} the file's text
  */
-async function readSibling(sibling, file, token) {
+async function readSibling(sibling, repoPath, token) {
 	const dir = process.env.CHECK_COPIES_SIBLINGS_DIR;
 	if (dir) {
-		const local = path.join(dir, sibling.repo, file);
+		const local = path.join(dir, sibling.repo, repoPath);
 		if (!existsSync(local)) {
-			throw new Error(`no ${file} in ${local}`);
+			throw new Error(`no ${repoPath} in ${local}`);
 		}
 		return readFileSync(local, "utf8");
 	}
 	return sibling.source === "public"
-		? fetchText(rawUrl(sibling.repo, file))
-		: fetchText(apiUrl(sibling.repo, file), token);
+		? fetchText(rawUrl(sibling.repo, repoPath))
+		: fetchText(apiUrl(sibling.repo, repoPath), token);
+}
+
+// An error says nothing about the bytes -- a reset connection or a 5xx can pass
+// on the next attempt -- so one failed read must not fail the job on the first
+// try. A local checkout has nothing to retry against.
+async function readWithRetries(sibling, repoPath, token) {
+	const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR ? 1 : 3;
+	let text = null;
+	let lastError = null;
+	for (let attempt = 1; attempt <= attempts; attempt += 1) {
+		try {
+			text = await readSibling(sibling, repoPath, token);
+			lastError = null;
+		} catch (error) {
+			text = null;
+			lastError = error;
+		}
+		if (text !== null) {
+			break;
+		}
+		if (attempt < attempts) {
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+	}
+	return { text, lastError };
 }
 
 async function main() {
@@ -166,6 +205,7 @@ async function main() {
 
 	const drifted = [];
 	const unreadable = [];
+	const unwatched = [];
 	for (const sibling of plan) {
 		if (sibling.source === "skipped") {
 			continue;
@@ -201,6 +241,14 @@ async function main() {
 				drifted.push({ repo: sibling.repo, file, theirs, mine: mine.get(file) });
 			}
 		}
+
+		const workflow = COPY_WORKFLOW[sibling.repo];
+		const watched = await readWithRetries(sibling, workflow, token);
+		if (watched.text === null) {
+			unwatched.push({ repo: sibling.repo, workflow, reason: `could not be read (${watched.lastError?.message ?? "no response"})` });
+		} else if (!watched.text.includes(COPY_STEP)) {
+			unwatched.push({ repo: sibling.repo, workflow, reason: `does not run ${COPY_STEP}` });
+		}
 	}
 
 	if (unverified.length > 0) {
@@ -222,10 +270,19 @@ async function main() {
 	// compared one of five is not the same green as one that compared all five.
 	const compared = plan.length - unverified.length;
 	const tally = `${compared} of ${plan.length} siblings compared`;
-	if (drifted.length === 0) {
+	if (drifted.length === 0 && unwatched.length === 0) {
 		const tail = unverified.length === 0 ? "" : `; not compared: ${unverified.join(", ")}`;
 		console.log(`check-copies-in-sync: ok (${tally}, all match${tail})`);
 		process.exit(EXIT_OK);
+	}
+
+	for (const { repo, workflow, reason } of unwatched) {
+		console.error(`check-copies-in-sync: ${OWNER}/${repo}: ${workflow} ${reason}`);
+	}
+	if (drifted.length === 0) {
+		console.error(`check-copies-in-sync: ${unwatched.length} ${unwatched.length === 1 ? "repo no longer checks" : "repos no longer check"} its copies (${tally})`);
+		console.error("without that step a drifted copy stays green in that repo's CI");
+		process.exit(EXIT_MISMATCH);
 	}
 
 	console.error(`check-copies-in-sync: ${drifted.length} ${drifted.length === 1 ? "copy is" : "copies are"} not the ones this repo runs (${tally})`);
@@ -243,8 +300,8 @@ async function main() {
 		}
 	}
 	console.error("");
-	console.error("Copy this repo's version of each file into the repos above and push");
-	console.error("them; a sibling can only take bytes that are already on main here.");
+	console.error("In each repo above, run `node scripts/check-pnpm-pin.mjs --sync` and push");
+	console.error("it; a sibling can only take bytes that are already on main here.");
 	process.exit(EXIT_MISMATCH);
 }
 

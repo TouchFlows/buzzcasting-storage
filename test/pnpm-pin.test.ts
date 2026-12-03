@@ -214,6 +214,60 @@ describe("--copies", () => {
 	});
 });
 
+// Copying three files into six repos by hand is how the copies drifted, so the
+// repair is one command: it writes the canonical files and exits 1 to say so.
+describe("--sync", () => {
+	function sync(repo: string, canonical: string) {
+		return spawnSync(process.execPath, [script, "--sync", repo], {
+			encoding: "utf8",
+			env: { ...process.env, CHECK_PNPM_PIN_CANONICAL_DIR: canonical },
+		});
+	}
+
+	it("writes the canonical file over a drifted copy and exits 1", () => {
+		const { repo, canonical } = copiesFixture();
+		writeFileSync(join(repo, "scripts/check-age-gate.mjs"), "stale\n");
+
+		const result = sync(repo, canonical);
+
+		expect(result.status).toBe(1);
+		expect(result.stdout).toContain("updated scripts/check-age-gate.mjs");
+		expect(readFileSync(join(repo, "scripts/check-age-gate.mjs"), "utf8")).toBe(
+			readFileSync(join(canonical, "scripts/check-age-gate.mjs"), "utf8"),
+		);
+	});
+
+	it("changes nothing and exits 0 when the copies already match", () => {
+		const { repo, canonical } = copiesFixture();
+
+		const result = sync(repo, canonical);
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("already has the canonical files");
+	});
+
+	// --sync reads the published files, so running it where they are edited would
+	// overwrite the very change being made.
+	it("refuses to run in the repo that holds the canonical files", () => {
+		const { canonical } = copiesFixture();
+		const storage = join(mkdtempSync(join(tmpdir(), "canonical-")), "buzzcasting-storage");
+
+		const result = sync(storage, canonical);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("holds the canonical files");
+	});
+
+	it("exits 2 without writing when the canonical file cannot be read", () => {
+		const { repo } = copiesFixture();
+
+		const result = sync(repo, join(tmpdir(), "no-such-canonical-directory"));
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("was not written");
+	});
+});
+
 describe("check-pnpm-pin", () => {
 	it("passes when no workflow passes a version, which is the only accepted shape", () => {
 		const result = check(fixture("pnpm@12.15.0", { "test.yml": workflow(null) }));
