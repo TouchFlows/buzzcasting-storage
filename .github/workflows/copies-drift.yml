@@ -7,6 +7,11 @@
 # sibling can only copy bytes that are already on main here, so the
 # pull_request run is red on a change to a shared file until it is merged --
 # merge, copy and push in each sibling, then re-run.
+#
+# Only buzzcasting-utils is public, so the job works with no secret and checks
+# that one. The four private siblings are checked when COPIES_TOKEN exists;
+# without it the job stays green and prints a warning naming each repo it did not
+# compare, rather than failing on a credential the job cannot supply.
 name: Copies drift
 
 on:
@@ -43,13 +48,10 @@ jobs:
           node-version: 22
 
       # fails while any sibling's copies differ from these bytes, and when a
-      # sibling cannot be read at all
+      # sibling that should be readable cannot be fetched
       - name: Compare every sibling against these copies
         run: node scripts/check-copies-in-sync.mjs
         env:
-          # a job's token is scoped to this repo (404 against a sibling), and
-          # anonymously the API rate limit answers 403; this secret needs
-          # contents: read on all five sibling repos, app included since it is
-          # private
+          # needed for the four private siblings; contents: read on those repos.
+          # A job's own token cannot stand in: it answers 404 for any other repo
           COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

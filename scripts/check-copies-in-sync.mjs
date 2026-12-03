@@ -12,23 +12,29 @@
  * sibling still has different bytes, so the drift is caught on the change that
  * causes it. The dependency is one-way: a sibling can only copy bytes that are
  * already on main here, so the order is merge, then copy and push in each
- * sibling, then re-run. That is why the pull_request run is a notice rather than
- * a gate that can be satisfied before merging.
+ * sibling, then re-run.
  *
- * A job's own GITHUB_TOKEN is scoped to its repo: against a sibling it answers
- * 404, and anonymously the contents API hits the rate limit. The job therefore
- * passes a COPIES_TOKEN secret with contents: read on the five sibling repos,
- * buzzcasting-app included because it is private. A sibling that cannot be read
- * fails the check, for the same reason `--copies` refuses to count an unfetched
- * copy as a matching one.
+ * Only buzzcasting-utils is public, and it is read from
+ * raw.githubusercontent.com, which needs no credential. The other four are
+ * private, so they go through the contents API with a COPIES_TOKEN secret;
+ * without that secret they are not compared, and the run says so in a warning
+ * instead of pretending they matched. Being partly unchecked rather than wholly
+ * unusable is a trade for a job that must stay green without the secret, and the
+ * warning names each repo every run until it exists.
+ *
+ * The contents API, not raw, is used for the private repos because a repo-scoped
+ * GITHUB_TOKEN answers 404 for any other repo, and raw answers 404 for a private
+ * repo with no credential. GITHUB_TOKEN is deliberately not passed: it cannot
+ * read any sibling, and passing it turns a clear rate-limit answer into a 404.
  *
  * Usage:
  *   node scripts/check-copies-in-sync.mjs
  *
  * Exit codes:
- *   0  every sibling's copies match this repo's
+ *   0  every sibling that was read matches this repo's copies (a private repo
+ *      without COPIES_TOKEN is reported as not compared, not as a match)
  *   1  at least one sibling has drifted
- *   2  a sibling could not be read, so it was not compared
+ *   2  a sibling that should have been readable could not be read
  *
  * CHECK_COPIES_SIBLINGS_DIR points at a local directory of sibling checkouts
  * (<dir>/<repo>/scripts/...) instead of fetching them, which is how the drift
@@ -66,33 +72,41 @@ const SHARED_FILES = [
 	"scripts/check-age-gate.unit.mjs",
 ];
 
+// The repos an anonymous read cannot reach. Only utils is public.
+const PRIVATE_REPOS = new Set([
+	"buzzcasting-sncf",
+	"buzzcasting-axa",
+	"buzzcasting-axagroup",
+	"buzzcasting-app",
+]);
+
 /**
- * The text of a sibling's copy, either from a local checkout or from GitHub.
+ * How each sibling can be read with the credentials available.
  *
- * @param {string} repo sibling repository name
- * @param {string} file path inside the repo, as listed in SHARED_FILES
- * @returns {Promise<string>} the file's text
+ * Exported so the token-vs-anonymous split is tested without the network.
+ *
+ * @param {boolean} hasToken whether COPIES_TOKEN is available
+ * @returns {{ repo: string, source: "public" | "token" | "skipped" }[]} one entry
+ *   per sibling: anonymous read, API read with the token, or not compared
  */
-async function readSibling(repo, file) {
-	const dir = process.env.CHECK_COPIES_SIBLINGS_DIR;
-	if (dir) {
-		const local = path.join(dir, repo, file);
-		if (!existsSync(local)) {
-			throw new Error(`no ${file} in ${local}`);
+export function siblingSources(hasToken) {
+	return SIBLING_REPOS.map((repo) => {
+		if (!PRIVATE_REPOS.has(repo)) {
+			return { repo, source: "public" };
 		}
-		return readFileSync(local, "utf8");
-	}
-	return fetchSibling(`https://api.github.com/repos/${OWNER}/${repo}/contents/${file}?ref=main`);
+		return { repo, source: hasToken ? "token" : "skipped" };
+	});
 }
 
-// COPIES_TOKEN first: the job's own token is scoped to this repo. An unset
-// secret arrives as an empty string, so find the first non-empty one rather
-// than ?? , which would send an empty bearer token. The contents API is used
-// rather than raw.githubusercontent because right after a sibling push the CDN
-// can still serve the previous main, which would read as drift on the copy that
-// just landed.
-async function fetchSibling(url) {
-	const token = [process.env.COPIES_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_TOKEN].find(Boolean);
+function rawUrl(repo, file) {
+	return `https://raw.githubusercontent.com/${OWNER}/${repo}/main/${file}`;
+}
+
+function apiUrl(repo, file) {
+	return `https://api.github.com/repos/${OWNER}/${repo}/contents/${file}?ref=main`;
+}
+
+async function fetchText(url, token) {
 	const response = await fetch(url, {
 		signal: AbortSignal.timeout(10_000),
 		headers: {
@@ -107,6 +121,28 @@ async function fetchSibling(url) {
 	return response.text();
 }
 
+/**
+ * A sibling's copy, from a local checkout when one is given.
+ *
+ * @param {{ repo: string, source: "public" | "token" | "skipped" }} sibling
+ * @param {string} file path inside the repo, as listed in SHARED_FILES
+ * @param {string | undefined} token COPIES_TOKEN, when there is one
+ * @returns {Promise<string>} the file's text
+ */
+async function readSibling(sibling, file, token) {
+	const dir = process.env.CHECK_COPIES_SIBLINGS_DIR;
+	if (dir) {
+		const local = path.join(dir, sibling.repo, file);
+		if (!existsSync(local)) {
+			throw new Error(`no ${file} in ${local}`);
+		}
+		return readFileSync(local, "utf8");
+	}
+	return sibling.source === "public"
+		? fetchText(rawUrl(sibling.repo, file))
+		: fetchText(apiUrl(sibling.repo, file), token);
+}
+
 async function main() {
 	const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 	const mine = new Map();
@@ -114,15 +150,27 @@ async function main() {
 		mine.set(file, scriptDigest(readFileSync(path.join(repoDir, file), "utf8")));
 	}
 
+	const token = process.env.COPIES_TOKEN || undefined;
+	// a local checkout of every sibling needs no credentials, including app
+	const plan = siblingSources(Boolean(token) || Boolean(process.env.CHECK_COPIES_SIBLINGS_DIR));
+	const unverified = plan.filter((sibling) => sibling.source === "skipped").map((sibling) => sibling.repo);
+
 	const drifted = [];
 	const unreadable = [];
-	for (const repo of SIBLING_REPOS) {
+	for (const sibling of plan) {
+		if (sibling.source === "skipped") {
+			continue;
+		}
 		for (const file of SHARED_FILES) {
 			let theirs = null;
 			let lastError = null;
-			for (let attempt = 1; attempt <= 3; attempt += 1) {
+			// Both reads sit behind a cache: raw's CDN keeps serving the previous
+			// main for a minute after a sibling push, which would read as drift on
+			// the copy that just landed. A local checkout has no such lag.
+			const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR ? 1 : 3;
+			for (let attempt = 1; attempt <= attempts; attempt += 1) {
 				try {
-					theirs = scriptDigest(await readSibling(repo, file));
+					theirs = scriptDigest(await readSibling(sibling, file, token));
 					lastError = null;
 				} catch (error) {
 					theirs = null;
@@ -131,19 +179,26 @@ async function main() {
 				if (theirs !== null && theirs === mine.get(file)) {
 					break;
 				}
-				// A dropped connection is worth another attempt; a reply of 404 for
-				// the private repo is not, and three tries would only slow the failure.
-				if (!lastError || attempt === 3) {
+				if (!lastError && attempt < attempts) {
+					await new Promise((resolve) => setTimeout(resolve, 2_000));
+				}
+				if (lastError) {
 					break;
 				}
-				await new Promise((resolve) => setTimeout(resolve, 250));
 			}
 			if (theirs === null) {
-				unreadable.push({ repo, file, lastError });
+				unreadable.push({ repo: sibling.repo, file, lastError });
 			} else if (theirs !== mine.get(file)) {
-				drifted.push({ repo, file, theirs, mine: mine.get(file) });
+				drifted.push({ repo: sibling.repo, file, theirs, mine: mine.get(file) });
 			}
 		}
+	}
+
+	if (unverified.length > 0) {
+		for (const repo of unverified) {
+			console.log(`::warning::${OWNER}/${repo} was not compared: it is private and COPIES_TOKEN is not set`);
+		}
+		console.log(`check-copies-in-sync: ${unverified.join(", ")} not compared (needs COPIES_TOKEN with contents: read)`);
 	}
 
 	if (unreadable.length > 0) {
@@ -151,13 +206,13 @@ async function main() {
 			console.error(`check-copies-in-sync: could not read ${OWNER}/${repo} ${file} (${lastError?.message ?? "no response"})`);
 		}
 		console.error("a sibling that could not be read was not compared, so the check fails");
-		console.error("the job needs COPIES_TOKEN with contents: read on all five sibling repos:");
-		console.error("a 404 means the token cannot see that repo, 403 means the anonymous rate limit");
 		process.exit(EXIT_UNUSABLE);
 	}
 
+	const compared = plan.length - unverified.length;
 	if (drifted.length === 0) {
-		console.log(`check-copies-in-sync: ok (${SIBLING_REPOS.length} siblings match)`);
+		const suffix = unverified.length === 0 ? "" : `; ${unverified.length} not compared`;
+		console.log(`check-copies-in-sync: ok (${compared} ${compared === 1 ? "sibling matches" : "siblings match"}${suffix})`);
 		process.exit(EXIT_OK);
 	}
 
@@ -181,4 +236,9 @@ async function main() {
 	process.exit(EXIT_MISMATCH);
 }
 
-await main();
+// Importing this file (the unit test) must not run the check.
+const invokedDirectly = /check-copies-in-sync\.mjs$/.test(process.argv[1] ?? "");
+
+if (invokedDirectly) {
+	await main();
+}

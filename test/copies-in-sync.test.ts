@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { siblingSources } from "../scripts/check-copies-in-sync.mjs";
+
 const script = join(__dirname, "..", "scripts", "check-copies-in-sync.mjs");
 const FILES = [
 	"scripts/check-pnpm-pin.mjs",
@@ -38,6 +40,34 @@ function checkSiblings(dir: string) {
 	});
 }
 
+// Only utils is public, so it is the one repo CI can check before any secret
+// exists. The private four are named as not compared without the token rather
+// than counted as matching.
+describe("siblingSources", () => {
+	it("reads the public repo with no credential and nothing else", () => {
+		const plan = siblingSources(false);
+
+		expect(plan.filter((sibling) => sibling.source === "public").map((sibling) => sibling.repo)).toEqual(["buzzcasting-utils"]);
+		expect(plan.filter((sibling) => sibling.source === "skipped").map((sibling) => sibling.repo)).toEqual([
+			"buzzcasting-sncf",
+			"buzzcasting-axa",
+			"buzzcasting-axagroup",
+			"buzzcasting-app",
+		]);
+	});
+
+	it("reads every private repo through the token once there is one", () => {
+		expect(siblingSources(true).filter((sibling) => sibling.source === "token").map((sibling) => sibling.repo)).toEqual([
+			"buzzcasting-sncf",
+			"buzzcasting-axa",
+			"buzzcasting-axagroup",
+			"buzzcasting-app",
+		]);
+	});
+});
+
+// The local checkout mode reads all five, so the drift path is exercised against
+// every sibling regardless of which ones need a token over the network.
 describe("check-copies-in-sync", () => {
 	it("passes when every sibling has this repo's copies", () => {
 		const result = checkSiblings(siblingsFixture());
@@ -61,8 +91,8 @@ describe("check-copies-in-sync", () => {
 		expect(result.stderr).toContain("1 copy is");
 	});
 
-	// app is private, so a job without COPIES_TOKEN sees exactly this, and an
-	// unread sibling must not pass as a matching one.
+	// A local checkout that is absent is a real error, not the private-repo skip:
+	// the check must not report a sibling it never read as matching.
 	it("fails with exit 2 when a sibling cannot be read", () => {
 		const siblings = siblingsFixture();
 		rmSync(join(siblings, "buzzcasting-app"), { recursive: true });
@@ -72,6 +102,6 @@ describe("check-copies-in-sync", () => {
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("could not read");
 		expect(result.stderr).toContain("buzzcasting-app");
-		expect(result.stderr).toContain("COPIES_TOKEN");
+		expect(result.stderr).toContain("was not compared, so the check fails");
 	});
 });
