@@ -87,10 +87,16 @@ async function originServer(statusFor: (url: string, attempt: number) => number)
 
 // spawnSync would block this process's event loop, and the server under test runs
 // in it, so the fetch would never be answered; spawn keeps both sides alive.
-function checkOrigin(origin: string) {
+function checkOrigin(origin: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
 	return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-		const child = spawn(process.execPath, [script], {
-			env: { ...process.env, CHECK_COPIES_ORIGIN: origin, CHECK_COPIES_SIBLINGS_DIR: "", COPIES_TOKEN: "" },
+		const child = spawn(process.execPath, [script, ...args], {
+			env: {
+				...process.env,
+				CHECK_COPIES_ORIGIN: origin,
+				CHECK_COPIES_SIBLINGS_DIR: "",
+				COPIES_TOKEN: "",
+				...extraEnv,
+			},
 		});
 		let stdout = "";
 		let stderr = "";
@@ -152,7 +158,7 @@ describe("check-copies-in-sync", () => {
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("TouchFlows/buzzcasting-axa");
 		expect(result.stderr).toContain("scripts/check-age-gate.mjs");
-		expect(result.stderr).toContain("1 copy is");
+		expect(result.stderr).toContain("1 copy is not the one this repo runs");
 	});
 
 	// Without the step a repo compares nothing and its CI stays green, so a step
@@ -210,6 +216,22 @@ describe("fetch failures", () => {
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("could not read");
 			expect([...server.attempts.values()]).toEqual([3, 3, 3, 3]);
+		} finally {
+			await server.close();
+		}
+	}, 20_000);
+
+	// A push to main can only be satisfied once the siblings take the new bytes,
+	// so waiting for the wave is what keeps the job from needing a manual re-run.
+	it("keeps checking until the copies land when given --wait", async () => {
+		let served = 0;
+		const server = await originServer(() => (served++ < 12 ? 503 : 200));
+		try {
+			const result = await checkOrigin(server.origin, ["--wait", "5"], { CHECK_COPIES_POLL_MS: "50" });
+
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain("waiting for the wave");
+			expect(result.stdout).toContain("ok (1 of 5 siblings compared, all match");
 		} finally {
 			await server.close();
 		}

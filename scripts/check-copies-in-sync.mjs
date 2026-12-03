@@ -28,7 +28,10 @@
  * read any sibling, and passing it turns a clear rate-limit answer into a 404.
  *
  * Usage:
- *   node scripts/check-copies-in-sync.mjs
+ *   node scripts/check-copies-in-sync.mjs [--wait seconds]
+ *
+ * --wait re-checks until a wave has landed or the seconds run out, so a push to
+ * main does not need a manual re-run: its first pass is expected to differ.
  *
  * A sibling that errors is retried, because a reset connection or a 5xx from the
  * CDN says nothing about the bytes; only the last attempt decides. A green run
@@ -191,7 +194,7 @@ async function readWithRetries(sibling, repoPath, token) {
 	return { text, lastError };
 }
 
-async function main() {
+async function compare() {
 	const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 	const mine = new Map();
 	for (const file of SHARED_FILES) {
@@ -251,6 +254,16 @@ async function main() {
 		}
 	}
 
+	return { plan, unverified, drifted, unreadable, unwatched };
+}
+
+/**
+ * Print the outcome and exit with its code.
+ *
+ * @param {{ plan: { repo: string, source: string }[], unverified: string[], drifted: { repo: string, file: string, theirs: string, mine: string }[], unreadable: { repo: string, file: string, lastError: Error | null }[], unwatched: { repo: string, workflow: string, reason: string }[] }} state
+ *   the pass to report
+ */
+function report({ plan, unverified, drifted, unreadable, unwatched }) {
 	if (unverified.length > 0) {
 		for (const repo of unverified) {
 			console.log(`::warning::${OWNER}/${repo} was not compared: it is private and COPIES_TOKEN is not set`);
@@ -285,7 +298,10 @@ async function main() {
 		process.exit(EXIT_MISMATCH);
 	}
 
-	console.error(`check-copies-in-sync: ${drifted.length} ${drifted.length === 1 ? "copy is" : "copies are"} not the ones this repo runs (${tally})`);
+	const driftLabel = drifted.length === 1
+		? "1 copy is not the one this repo runs"
+		: `${drifted.length} copies are not the ones this repo runs`;
+	console.error(`check-copies-in-sync: ${driftLabel} (${tally})`);
 	const byRepo = new Map();
 	for (const { repo, file, theirs, mine: canonical } of drifted) {
 		if (!byRepo.has(repo)) {
@@ -303,6 +319,37 @@ async function main() {
 	console.error("In each repo above, run `node scripts/check-pnpm-pin.mjs --sync` and push");
 	console.error("it; a sibling can only take bytes that are already on main here.");
 	process.exit(EXIT_MISMATCH);
+}
+
+/**
+ * Whether a pass still has something to answer for.
+ *
+ * @param {{ drifted: unknown[], unreadable: unknown[], unwatched: unknown[] }} state
+ * @returns {boolean} true while a sibling differs or could not be read
+ */
+function problems({ drifted, unreadable, unwatched }) {
+	return drifted.length > 0 || unreadable.length > 0 || unwatched.length > 0;
+}
+
+// On a push to main the copies can only be updated once this commit exists, so
+// the first pass is expected to differ and the run used to stay red until
+// somebody re-ran it by hand. --wait N re-checks until every compared sibling
+// matches or N seconds pass; a pull request cannot be satisfied before the
+// merge, so it runs without the wait and fails with the order to follow.
+async function main() {
+	const waitIndex = process.argv.indexOf("--wait");
+	const waitSeconds = waitIndex === -1 ? 0 : Number(process.argv[waitIndex + 1]);
+	const pollMs = Number(process.env.CHECK_COPIES_POLL_MS ?? 20_000);
+	let state = await compare();
+	const deadline = Date.now() + (Number.isFinite(waitSeconds) ? waitSeconds : 0) * 1_000;
+	while (problems(state) && Date.now() < deadline) {
+		console.log(
+			`check-copies-in-sync: waiting for the wave (${state.drifted.length} drifted, ${state.unreadable.length} unreadable, ${state.unwatched.length} unwatched); checking again in ${Math.round(pollMs / 1_000)}s`,
+		);
+		await new Promise((resolve) => setTimeout(resolve, pollMs));
+		state = await compare();
+	}
+	report(state);
 }
 
 // Importing this file (the unit test) must not run the check.

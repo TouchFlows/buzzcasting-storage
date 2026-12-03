@@ -41,17 +41,33 @@ jobs:
   siblings:
     name: sibling copies
     runs-on: ubuntu-latest
+    # --wait 600 read as ten idle minutes, so cap the job just above it rather
+    # than leaving GitHub's six-hour default to catch a hang
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      # fails while any sibling's copies differ from these bytes, and when a
-      # sibling that should be readable cannot be fetched
+      # A pull request cannot be satisfied before the merge, so it fails at once
+      # with the order to follow.
       - name: Compare every sibling against these copies
+        if: github.event_name != 'push'
         run: node scripts/check-copies-in-sync.mjs
         env:
           # needed for the four private siblings; contents: read on those repos.
           # A job's own token cannot stand in: it answers 404 for any other repo
+          COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}
+
+      # On main the copies can only be updated once this commit exists, so the
+      # first pass is expected to differ: wait for the wave instead of going red
+      # until someone re-runs the job by hand.
+      - name: Wait for the sibling copies to land
+        if: github.event_name == 'push'
+        run: node scripts/check-copies-in-sync.mjs --wait 600
+        env:
+          # a wave takes minutes to land; the 20s default would spend a poll each
+          # time on a handful of requests that cannot have changed yet
+          CHECK_COPIES_POLL_MS: '60000'
           COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}
