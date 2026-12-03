@@ -74,25 +74,28 @@ describe("pinnedVersions", () => {
 });
 
 describe("check-pnpm-pin", () => {
-	it("passes when no workflow pins a version, which is the intended shape", () => {
+	it("passes when no workflow passes a version, which is the only accepted shape", () => {
 		const result = check(fixture("pnpm@12.15.0", { "test.yml": workflow(null) }));
 		expect(result.status).toBe(0);
-		expect(result.stdout).toContain("workflow agrees with pnpm@12.15.0");
+		expect(result.stdout).toContain("1 workflow passes no version");
 	});
 
-	it("passes when a workflow pins the same version", () => {
+	// A matching pin is still one bump away from the "Multiple versions" failure,
+	// so it is rejected rather than tolerated.
+	it("fails even when the pin currently matches packageManager", () => {
 		const result = check(fixture("pnpm@12.15.0", { "test.yml": workflow("version: 12.15.0") }));
-		expect(result.status).toBe(0);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain(".github/workflows/test.yml:9");
 	});
 
 	// The exact break of 2026-12-03: packageManager moved to 12.15.0 while every
 	// workflow still pinned 11.5.2, and the setup step failed before any test ran.
-	it("fails on a stale pin and names the file, line and both versions", () => {
+	it("fails on a stale pin and names the file, line and version", () => {
 		const result = check(fixture("pnpm@12.15.0", { "test.yml": workflow("version: 11.5.2") }));
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain(".github/workflows/test.yml:9");
 		expect(result.stderr).toContain("version: 11.5.2");
-		expect(result.stderr).toContain("package.json pins pnpm@12.15.0");
+		expect(result.stderr).toContain("Delete the `version:` key");
 	});
 
 	it("checks every workflow file, not just the first", () => {
