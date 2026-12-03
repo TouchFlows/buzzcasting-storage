@@ -8,25 +8,35 @@ import { copyStep, packageManagerVersion, pinnedVersions, scriptDigest } from ".
 
 const script = join(__dirname, "..", "scripts", "check-pnpm-pin.mjs");
 
+const SHARED_FILES = [
+	"scripts/check-pnpm-pin.mjs",
+	"scripts/check-age-gate.mjs",
+	"scripts/check-age-gate.unit.mjs",
+];
+
 // The step shape the workflows actually carry, so the indentation scan is
 // exercised against real YAML rather than a convenient string.
 interface WorkflowShape {
 	copies?: "before" | "after" | "none";
-	token?: boolean;
+	token?: string | null;
 }
 
-// The copy check's own step: present by default, token by default, before the
-// setup step -- the shape every repo's workflow is held to.
-function copyBlock(token: boolean): string[] {
+// Written as a concatenation so the file reads as the expression workflows carry
+// without the lint rule that guards template strings in plain quotes.
+const COPY_TOKEN = "$" + "{{ github.token }}";
+
+// The copy check's own step: present by default, github.token by default,
+// before the setup step -- the shape every repo's workflow is held to.
+function copyBlock(token: string | null): string[] {
 	return [
 		"      - run: node scripts/check-pnpm-pin.mjs --copies",
-		...(token ? ["        env:", `          GITHUB_TOKEN: \${{ github.token }}`] : []),
+		...(token === null ? [] : ["        env:", `          GITHUB_TOKEN: ${token}`]),
 		"",
 	];
 }
 
 function workflow(pin: string | null, shape: WorkflowShape = {}): string {
-	const { copies = "before", token = true } = shape;
+	const { copies = "before", token = COPY_TOKEN } = shape;
 	const lines = ["jobs:", "  main:", "    steps:", "      - uses: actions/checkout@v4", ""];
 	if (copies === "before") {
 		lines.push(...copyBlock(token));
@@ -91,11 +101,17 @@ describe("pinnedVersions", () => {
 
 describe("copyStep", () => {
 	it("finds the step and the token it passes", () => {
-		expect(copyStep(workflow(null))).toEqual({ line: 6, token: true });
+		expect(copyStep(workflow(null))).toEqual({ line: 6, token: COPY_TOKEN });
+	});
+
+	it("reads back any token the step hands over", () => {
+		const other = "$" + "{{ secrets.GITHUB_TOKEN }}";
+
+		expect(copyStep(workflow(null, { token: other }))).toEqual({ line: 6, token: other });
 	});
 
 	it("reports a step with no token, and no step at all", () => {
-		expect(copyStep(workflow(null, { token: false }))).toEqual({ line: 6, token: false });
+		expect(copyStep(workflow(null, { token: null }))).toEqual({ line: 6, token: null });
 		expect(copyStep(workflow(null, { copies: "none" }))).toBeNull();
 	});
 });
@@ -123,12 +139,23 @@ describe("the --copies step in the workflow", () => {
 	});
 
 	it("fails when it passes no token", () => {
-		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null, { token: false }) });
+		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null, { token: null }) });
 
 		const result = check(dir);
 
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("passes no GITHUB_TOKEN");
+	});
+
+	it("fails when the token is one a fork pull request does not get", () => {
+		const dir = fixture("pnpm@12.15.0", {
+			"test.yml": workflow(null, { token: "$" + "{{ secrets.GITHUB_TOKEN }}" }),
+		});
+
+		const result = check(dir);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("which a fork pull request does not get");
 	});
 
 	it("passes when it runs before the setup with a token", () => {
@@ -155,12 +182,6 @@ describe("scriptDigest", () => {
 
 // Comparing is the point of --copies, so a copy that differs must fail. A
 // fixture repo and a local canonical directory keep the drift path offline.
-const SHARED_FILES = [
-	"scripts/check-pnpm-pin.mjs",
-	"scripts/check-age-gate.mjs",
-	"scripts/check-age-gate.unit.mjs",
-];
-
 function copiesFixture(): { repo: string; canonical: string } {
 	const root = mkdtempSync(join(tmpdir(), "copies-"));
 	const repo = join(root, "repo");
