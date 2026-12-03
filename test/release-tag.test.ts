@@ -80,7 +80,10 @@ describe("push release tag", () => {
 		const refs = remoteTag(repo.work, "v1.0.0");
 		expect(refs).toContain(`refs/tags/v1.0.0^{}`);
 		expect(refs).toMatch(new RegExp(`${head}\\s+refs/tags/v1.0.0\\^\\{\\}$`, "m"));
-	});
+		// Pushing the tag and reading it back costs a round trip; the Windows
+		// runner needs ~14 s for it and the 5 s default made this the leg's only
+		// red.
+	}, 30_000);
 
 	// The regression: a lightweight tag is what the first 4.2.2 push left on the
 	// remote, and the script must refuse it instead of reporting success.
