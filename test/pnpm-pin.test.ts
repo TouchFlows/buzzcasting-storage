@@ -125,6 +125,20 @@ describe("check-pnpm-pin", () => {
 		expect(result.stderr).not.toContain("build.yml");
 	});
 
+	// A copy that was never compared must not count as matching: the API can be
+	// rate-limited or unreachable, and a green step in that case would say two
+	// files agree when nobody looked.
+	it("--copies fails when the canonical script cannot be fetched", () => {
+		const dir = fixture("pnpm@12.15.0", { "test.yml": workflow(null) });
+		const result = spawnSync(process.execPath, [script, "--copies", dir], {
+			encoding: "utf8",
+			env: { ...process.env, CHECK_PNPM_PIN_API: "http://127.0.0.1:9/check-pnpm-pin.mjs" },
+		});
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("could not fetch");
+		expect(result.stderr).toContain("was not compared");
+	});
+
 	it("exits 2 when there is nothing to compare against", () => {
 		const noField = check(fixture(null, { "test.yml": workflow(null) }));
 		expect(noField.status).toBe(2);
