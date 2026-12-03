@@ -1,0 +1,53 @@
+# A canonical shared script only reaches the repos that are re-copied: each
+# sibling's own `--copies` compares against buzzcasting-storage@main when that
+# sibling is pushed, so a change landing here stays one-sided until someone
+# unrelated opens a PR there and inherits the red run.
+#
+# This fails on the change that causes it instead. The dependency is one-way: a
+# sibling can only copy bytes that are already on main here, so the
+# pull_request run is red on a change to a shared file until it is merged --
+# merge, copy and push in each sibling, then re-run.
+name: Copies drift
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/copies-drift.yml
+      - scripts/check-age-gate.mjs
+      - scripts/check-age-gate.unit.mjs
+      - scripts/check-copies-in-sync.mjs
+      - scripts/check-pnpm-pin.mjs
+  push:
+    branches: [main]
+    paths:
+      - scripts/check-age-gate.mjs
+      - scripts/check-age-gate.unit.mjs
+      - scripts/check-copies-in-sync.mjs
+      - scripts/check-pnpm-pin.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  siblings:
+    name: sibling copies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # fails while any sibling's copies differ from these bytes, and when a
+      # sibling cannot be read at all
+      - name: Compare every sibling against these copies
+        run: node scripts/check-copies-in-sync.mjs
+        env:
+          # buzzcasting-app is private, so the job's own token is not enough;
+          # this secret needs contents: read on the five sibling repos
+          COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
