@@ -7,13 +7,9 @@ import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { siblingSources } from "../scripts/check-copies-in-sync.mjs";
+import { SHARED_FILES } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-copies-in-sync.mjs");
-const FILES = [
-	"scripts/check-pnpm-pin.mjs",
-	"scripts/check-age-gate.mjs",
-	"scripts/check-age-gate.unit.mjs",
-];
 const SIBLINGS = [
 	"buzzcasting-utils",
 	"buzzcasting-sncf",
@@ -36,7 +32,7 @@ function siblingsFixture(): string {
 	for (const repo of SIBLINGS) {
 		mkdirSync(join(root, repo, "scripts"), { recursive: true });
 		mkdirSync(join(root, repo, ".github", "workflows"), { recursive: true });
-		for (const file of FILES) {
+		for (const file of SHARED_FILES) {
 			copyFileSync(join(__dirname, "..", file), join(root, repo, file));
 		}
 		writeFileSync(

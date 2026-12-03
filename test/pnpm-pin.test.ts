@@ -4,15 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { copyStep, packageManagerVersion, pinnedVersions, scriptDigest } from "../scripts/check-pnpm-pin.mjs";
+import { copyStep, packageManagerVersion, pinnedVersions, scriptDigest, SHARED_FILES } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-pnpm-pin.mjs");
-
-const SHARED_FILES = [
-	"scripts/check-pnpm-pin.mjs",
-	"scripts/check-age-gate.mjs",
-	"scripts/check-age-gate.unit.mjs",
-];
 
 // The step shape the workflows actually carry, so the indentation scan is
 // exercised against real YAML rather than a convenient string.

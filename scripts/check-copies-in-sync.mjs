@@ -56,7 +56,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { scriptDigest } from "./check-pnpm-pin.mjs";
+import { scriptDigest, SHARED_FILES } from "./check-pnpm-pin.mjs";
 
 const EXIT_OK = 0;
 const EXIT_MISMATCH = 1;
@@ -72,14 +72,6 @@ const SIBLING_REPOS = [
 	"buzzcasting-axa",
 	"buzzcasting-axagroup",
 	"buzzcasting-app",
-];
-
-// Kept in step with SHARED_FILES in check-pnpm-pin.mjs: adding a shared file
-// means adding it here too, or the new file is never compared across repos.
-const SHARED_FILES = [
-	"scripts/check-pnpm-pin.mjs",
-	"scripts/check-age-gate.mjs",
-	"scripts/check-age-gate.unit.mjs",
 ];
 
 // The workflow in each repo that runs the copy check. A copy nobody compares is
