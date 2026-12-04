@@ -155,16 +155,33 @@ describe("rollout", () => {
 		expect(drift[0]?.args).toEqual(["run", "list", "--branch", "main", "--workflow", "Copies drift", "--limit", "5", "--json", "status,conclusion,headSha"]);
 	});
 
-	it("does not fail when a newer drift run has taken over from the cancelled one", async () => {
+	it("follows the newer drift run when its own was cancelled", async () => {
 		// `cancel-in-progress` kills this commit's check as soon as the next push
-		// starts its own; the newer run is the one that decides the newer commit.
-		const { run } = runner({
-			drift: [[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }]],
+		// starts its own; the newer run is what decides whether the siblings caught
+		// up, so the wave waits for that one instead of guessing.
+		const { run, calls } = runner({
+			drift: [
+				[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }],
+				[{ conclusion: "success", headSha: "ccccccc3" }],
+			],
 		});
 
 		const result = await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
 
 		expect(result.updated).toEqual(["buzzcasting-axa", "buzzcasting-utils", "backup"]);
+		const drift = calls.filter((call) => call.command === "gh" && call.args.includes("Copies drift"));
+		expect(drift).toHaveLength(2);
+	});
+
+	it("survives a drift check slower than the old five-minute ceiling", async () => {
+		// The workflow gets 12 minutes; the old 20 polls of 15s gave it 5. A run
+		// still in progress is waited for past that, and only a run for its commit
+		// that has not finished by the new ceiling the wave reports as failed.
+		const { run, calls } = runner({ drift: [{ conclusion: "pending" }] });
+
+		await expect(rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} })).rejects.toThrow(/did not finish/);
+		const drift = calls.filter((call) => call.command === "gh" && call.args.includes("Copies drift"));
+		expect(drift.length).toBeGreaterThan(20);
 	});
 
 	it("does not fail a wave whose commit has no drift run", async () => {
@@ -228,8 +245,39 @@ describe("waitForCheck", () => {
 		expect(sleeps).toBe(2);
 	});
 
-	it("reports a cancelled run that a newer run superseded as fine", async () => {
-		const { run } = runner({ checks: [[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }]] });
+	it("follows the run that superseded a cancelled one to its conclusion", async () => {
+		const { run } = runner({
+			checks: [
+				[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }],
+				[{ conclusion: "success", headSha: "ccccccc3" }],
+			],
+		});
+		let sleeps = 0;
+
+		const conclusion = await waitForCheck({
+			run,
+			dir: dirOf(UTILS),
+			head: "aaaaaaa1",
+			log: () => {},
+			sleep: async () => {
+				sleeps += 1;
+			},
+			limit: 2,
+			allowSuperseded: true,
+		});
+
+		expect(conclusion).toBe("success");
+		expect(sleeps).toBe(1);
+	});
+
+	it("follows a chain of cancellations to the run that finally completes", async () => {
+		const { run } = runner({
+			checks: [
+				[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }],
+				[{ conclusion: "pending", headSha: "ddddddd4" }, { conclusion: "cancelled", headSha: "ccccccc3" }],
+				[{ conclusion: "success", headSha: "ddddddd4" }],
+			],
+		});
 
 		const conclusion = await waitForCheck({
 			run,
@@ -241,7 +289,7 @@ describe("waitForCheck", () => {
 			allowSuperseded: true,
 		});
 
-		expect(conclusion).toBe("superseded");
+		expect(conclusion).toBe("success");
 	});
 
 	it("still fails a cancelled run when nothing newer has taken over", async () => {

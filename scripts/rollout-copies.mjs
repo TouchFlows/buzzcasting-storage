@@ -64,7 +64,10 @@ const POLL_MS = 15_000;
 // leaving a red or cancelled run as the only record.
 const DRIFT_WORKFLOW = "Copies drift";
 const DRIFT_BRANCH = "main";
-const DRIFT_ATTEMPTS = 20;
+// 60 polls of 15s is 15 minutes, past the 12-minute `timeout-minutes` on the
+// workflow itself: a drift run slower than the old 5-minute ceiling but still
+// healthy has to be waited out, not turned into a failed wave.
+const DRIFT_ATTEMPTS = 60;
 
 /**
  * Run one command and fail the wave when it does.
@@ -95,7 +98,7 @@ function must(result, what) {
  * @param {number} [options.attempts] how many polls before giving up
  * @param {number} [options.limit] how many runs to look at, newest first
  * @param {boolean} [options.optional] a commit with no run returns instead of failing
- * @param {boolean} [options.allowSuperseded] a cancelled run for an older commit is fine
+ * @param {boolean} [options.allowSuperseded] a cancelled run is followed when a newer one exists
  * @returns {Promise<string>} the conclusion that let the wave continue
  */
 export async function waitForCheck({
@@ -111,6 +114,10 @@ export async function waitForCheck({
 	optional = false,
 	allowSuperseded = false,
 }) {
+	// The commit whose run is being watched: the pushed one, then whichever newer
+	// run took over from it.
+	let watched = head;
+	let seen = false;
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
 		const result = must(
 			run("gh", ["run", "list", "--branch", branch, "--workflow", workflow, "--limit", String(limit), "--json", "status,conclusion,headSha"], dir),
@@ -120,32 +127,38 @@ export async function waitForCheck({
 		// A leftover branch carries the previous wave's run, and that run may be a
 		// failure that would stop this wave before its own run even appears. Only a
 		// run for the commit just pushed counts.
-		const index = runs.findIndex((candidate) => candidate?.headSha === head);
+		const index = runs.findIndex((candidate) => candidate?.headSha === watched);
 		if (index === -1) {
-			log(`  waiting for a run of ${head.slice(0, 7)} for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
+			log(`  waiting for a run of ${watched.slice(0, 7)} for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
 			await sleep();
 			continue;
 		}
+		seen = true;
 		const latest = runs[index];
 		if (latest.status === "completed") {
 			if (latest.conclusion === "success") {
 				return latest.conclusion;
 			}
-			// `cancel-in-progress` kills this commit's check when a newer one starts,
-			// and the newer run is the one that decides the newer commit. Failing the
-			// wave for that would trade the old silence for a false red.
+			// `cancel-in-progress` kills this commit's check when a newer push starts
+			// its own, and the newer run is what decides whether the siblings caught
+			// up. Failing here would trade the old silence for a false red, so follow
+			// that run to its conclusion; a cancellation with nothing newer behind it
+			// is still a failure.
 			if (allowSuperseded && latest.conclusion === "cancelled" && index > 0) {
-				log(`  ${workflow} for ${head.slice(0, 7)} was cancelled by a newer run for ${String(runs[0]?.headSha).slice(0, 7)}`);
-				return "superseded";
+				const newer = runs[0]?.headSha;
+				log(`  ${workflow} for ${watched.slice(0, 7)} was cancelled by a newer run for ${String(newer).slice(0, 7)}; following it`);
+				watched = newer;
+				await sleep();
+				continue;
 			}
 			throw new Error(`${workflow} on ${branch} finished ${latest.conclusion}`);
 		}
 		log(`  waiting for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
 		await sleep();
 	}
-	if (optional) {
+	if (optional && !seen) {
 		// A wave that changed no shared file triggers no drift run at all.
-		log(`  no ${workflow} run for ${head.slice(0, 7)}; nothing to wait for`);
+		log(`  no ${workflow} run for ${watched.slice(0, 7)}; nothing to wait for`);
 		return "absent";
 	}
 	throw new Error(`${workflow} did not finish on ${branch}; main was not updated`);
