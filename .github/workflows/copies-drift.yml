@@ -68,5 +68,5 @@ jobs:
         run: node scripts/check-copies-in-sync.mjs --wait 600
         env:
           # the check re-checks every 30s by default; a faster poll would mostly
-          # re-read utils through a CDN that lags its push by up to a minute
+          # re-read an answer the contents API caches for up to a minute
           COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}

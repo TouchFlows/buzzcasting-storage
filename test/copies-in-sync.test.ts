@@ -59,7 +59,9 @@ async function originServer(
 ) {
 	const attempts = new Map<string, number>();
 	const server = createServer((request, response) => {
-		const url = request.url ?? "";
+		// the path only: the check asks the contents API with ?ref=main, and the
+		// query would break both the file lookup below and the assertions
+		const url = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
 		const attempt = (attempts.get(url) ?? 0) + 1;
 		attempts.set(url, attempt);
 		const status = statusFor(url, attempt);
@@ -271,7 +273,7 @@ describe("wait cadence", () => {
 		}
 	}, 20_000);
 
-	// Without a wait the answer is final, so the CDN lag that can serve the
+	// Without a wait the answer is final, so the cache lag that can serve the
 	// previous main for a minute is still worth the retries.
 	it("still retries a differing copy when the run is not waiting", async () => {
 		const stale = staleAgeGate();
@@ -289,4 +291,58 @@ describe("wait cadence", () => {
 			await server.close();
 		}
 	}, 20_000);
+
+	// The same rule has to cover the workflow read, which is a separate request:
+	// retrying a 5xx there spends 500ms of the poll interval inside every pass.
+	it("reads the workflow once per pass while waiting", async () => {
+		const server = await originServer((url) => (url.endsWith(".yml") ? 503 : 200));
+		try {
+			const result = await checkOrigin(server.origin, ["--wait", "1"], { CHECK_COPIES_POLL_MS: "50" });
+
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain("waiting for the wave");
+			// every read is one per pass; a retried workflow would stand out
+			expect(new Set(server.attempts.values()).size).toBe(1);
+		} finally {
+			await server.close();
+		}
+	}, 20_000);
+});
+
+// raw.githubusercontent.com went on serving utils' copy from before a wave for
+// five minutes, so a drift job that had the token reported the same single drift
+// for ten passes after the wave had landed. With the token every sibling is read
+// through the contents API, whose answer is cached for a minute at most.
+describe("read path", () => {
+	it("reads every sibling through the contents API when there is a token", async () => {
+		const server = await originServer(() => 200);
+		try {
+			const result = await checkOrigin(server.origin, [], { COPIES_TOKEN: "token" });
+
+			expect(result.status).toBe(0);
+			const urls = [...server.attempts.keys()];
+			// five siblings of three copies and a workflow, none of them from raw
+			expect(urls).toHaveLength(20);
+			expect(urls.every((url) => url.startsWith("/repos/TouchFlows/") && url.includes("/contents/"))).toBe(true);
+			expect(urls.some((url) => url.includes("/repos/TouchFlows/buzzcasting-utils/contents/"))).toBe(true);
+		} finally {
+			await server.close();
+		}
+	});
+
+	// Without the secret the public repo is the only one compared, and raw is what
+	// keeps that read out of the 60-an-hour anonymous contents budget.
+	it("reads the public sibling from raw when there is no token", async () => {
+		const server = await originServer(() => 200);
+		try {
+			const result = await checkOrigin(server.origin);
+
+			expect(result.status).toBe(0);
+			const urls = [...server.attempts.keys()];
+			expect(urls).toHaveLength(4);
+			expect(urls.every((url) => url.startsWith("/TouchFlows/buzzcasting-utils/main/"))).toBe(true);
+		} finally {
+			await server.close();
+		}
+	});
 });

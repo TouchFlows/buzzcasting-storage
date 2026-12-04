@@ -14,18 +14,23 @@
  * already on main here, so the order is merge, then copy and push in each
  * sibling, then re-run.
  *
- * Only buzzcasting-utils is public, and it is read from
- * raw.githubusercontent.com, which needs no credential. The other four are
- * private, so they go through the contents API with a COPIES_TOKEN secret;
- * without that secret they are not compared, and the run says so in a warning
- * instead of pretending they matched. Being partly unchecked rather than wholly
- * unusable is a trade for a job that must stay green without the secret, and the
- * warning names each repo every run until it exists.
+ * Only buzzcasting-utils is public; the other four are private, so they are
+ * compared only when a COPIES_TOKEN secret exists. Without that secret they are
+ * not compared, and the run says so in a warning instead of pretending they
+ * matched. Being partly unchecked rather than wholly unusable is a trade for a
+ * job that must stay green without the secret, and the warning names each repo
+ * every run until it exists.
  *
- * The contents API, not raw, is used for the private repos because a repo-scoped
- * GITHUB_TOKEN answers 404 for any other repo, and raw answers 404 for a private
- * repo with no credential. GITHUB_TOKEN is deliberately not passed: it cannot
- * read any sibling, and passing it turns a clear rate-limit answer into a 404.
+ * With the token every sibling is read through the contents API, and not from
+ * raw.githubusercontent.com: raw's CDN went on serving utils' previous copy for
+ * five minutes, so a drift job that had already seen the wave land reported the
+ * same single drift for ten passes and took 5m42s to go green. The API's answer
+ * is cached for a minute at most, which the poll interval covers. Without a token
+ * utils still comes from raw, as before, because an anonymous contents read is
+ * allowed 60 requests an hour and a wait run reads four files per pass -- enough
+ * to turn a green job at a shared address into a rate-limit failure. GITHUB_TOKEN
+ * is deliberately not passed: it answers 404 for every sibling, including the
+ * public one, and would turn a clear rate-limit answer into a 404.
  *
  * Usage:
  *   node scripts/check-copies-in-sync.mjs [--wait seconds]
@@ -50,7 +55,7 @@
  * CHECK_COPIES_SIBLINGS_DIR points at a local directory of sibling checkouts
  * (<dir>/<repo>/scripts/...) instead of fetching them, which is how the drift
  * path is tested without the network. CHECK_COPIES_ORIGIN replaces
- * https://raw.githubusercontent.com and https://api.github.com, which is how the
+ * https://api.github.com and https://raw.githubusercontent.com, which is how the
  * retry path is tested against a server that fails on purpose.
  */
 
@@ -159,16 +164,26 @@ async function readSibling(sibling, repoPath, token) {
 		}
 		return readFileSync(local, "utf8");
 	}
-	return sibling.source === "public"
-		? fetchText(rawUrl(sibling.repo, repoPath))
-		: fetchText(apiUrl(sibling.repo, repoPath), token);
+	// The contents API whenever there is a token: raw's CDN keeps serving a
+	// previous copy for minutes, which is the lag this check exists to wait out.
+	// Without a token the public repo falls back to raw, whose CDN makes no
+	// request count, since the anonymous contents budget is 60 an hour.
+	const viaApi = sibling.source !== "public" || Boolean(token);
+	return viaApi ? fetchText(apiUrl(sibling.repo, repoPath), token) : fetchText(rawUrl(sibling.repo, repoPath));
+}
+
+// A local checkout has nothing to retry against, and a wait run re-reads every
+// file on its next pass anyway, so both read once; only a one-shot run's answer
+// is final enough for a retry inside the pass to be worth its sleeps.
+function attemptsFor(retry) {
+	return process.env.CHECK_COPIES_SIBLINGS_DIR || !retry ? 1 : 3;
 }
 
 // An error says nothing about the bytes -- a reset connection or a 5xx can pass
 // on the next attempt -- so one failed read must not fail the job on the first
-// try. A local checkout has nothing to retry against.
-async function readWithRetries(sibling, repoPath, token) {
-	const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR ? 1 : 3;
+// try.
+async function readWithRetries(sibling, repoPath, token, retry = true) {
+	const attempts = attemptsFor(retry);
 	let text = null;
 	let lastError = null;
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -211,15 +226,15 @@ async function compare({ retry = true } = {}) {
 		for (const file of SHARED_FILES) {
 			let theirs = null;
 			let lastError = null;
-			// Both reads sit behind a cache: raw's CDN keeps serving the previous
-			// main for a minute after a sibling push, which would read as drift on
-			// the copy that just landed, so different bytes get the longer wait. An
-			// error says nothing about the bytes at all -- a reset connection or a
-			// 5xx can pass on the next attempt -- so it is retried sooner rather
-			// than failing the job on the first one. A wait run is the exception:
+			// The contents API can serve an answer from just before a sibling push
+			// for a minute, which would read as drift on the copy that just landed,
+			// so different bytes get the longer wait. An error says nothing about
+			// the bytes at all -- a reset connection or a 5xx can pass on the next
+			// attempt -- so it is retried sooner rather than failing the job on the
+			// first one. A wait run is the exception:
 			// its next pass reads the same file again anyway, so retrying a
 			// difference here would only add a few seconds per file to every pass.
-			const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR || !retry ? 1 : 3;
+			const attempts = attemptsFor(retry);
 			for (let attempt = 1; attempt <= attempts; attempt += 1) {
 				try {
 					theirs = scriptDigest(await readSibling(sibling, file, token));
@@ -243,7 +258,7 @@ async function compare({ retry = true } = {}) {
 		}
 
 		const workflow = COPY_WORKFLOW[sibling.repo];
-		const watched = await readWithRetries(sibling, workflow, token);
+		const watched = await readWithRetries(sibling, workflow, token, retry);
 		if (watched.text === null) {
 			unwatched.push({ repo: sibling.repo, workflow, reason: `could not be read (${watched.lastError?.message ?? "no response"})` });
 		} else if (!watched.text.includes(COPY_STEP)) {
