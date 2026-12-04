@@ -18,6 +18,11 @@
  * `--sync` reads the published files, so an uncommitted or unpushed edit would be
  * compared against the version it is meant to replace.
  *
+ * A canonical push that lands while the wave is pushing makes the copies it just
+ * wrote stale again, which would leave that commit's drift run waiting for a
+ * second wave. Once the pushes are done the wave re-reads main and, when it has
+ * moved, syncs and pushes what it wrote once more before waiting for the run.
+ *
  * Exit codes:
  *   0  every repo landed, or there was nothing to do
  *   1  a step failed (the message names the repo and the command)
@@ -184,17 +189,22 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 		throw new Error("the shared files have uncommitted changes here; commit and push them before a wave");
 	}
 	must(run("git", ["fetch", "origin"], storageDir), "git fetch");
-	const head = must(run("git", ["rev-parse", "HEAD"], storageDir), "git rev-parse HEAD").stdout.trim();
+	// The canonical commit the wave copies from; it moves if a newer push lands
+	// while the wave is running.
+	let commit = must(run("git", ["rev-parse", "HEAD"], storageDir), "git rev-parse HEAD").stdout.trim();
 	const upstream = must(run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
-	if (head !== upstream) {
-		throw new Error(`HEAD ${head.slice(0, 7)} is not origin/main ${upstream.slice(0, 7)}; push the canonical change first`);
+	if (commit !== upstream) {
+		throw new Error(`HEAD ${commit.slice(0, 7)} is not origin/main ${upstream.slice(0, 7)}; push the canonical change first`);
 	}
 
-	const message = `chore(scripts): sync the shared scripts from buzzcasting-storage@${head.slice(0, 7)}`;
 	const updated = [];
 	const clean = [];
 
-	for (const repo of repos) {
+	// Sync one checkout to the canonical bytes of `from`, commit and push them.
+	// Returns whether anything was written, so the caller can tell a repo the wave
+	// updated from one that was already canonical.
+	const land = async (repo, from) => {
+		const message = `chore(scripts): sync the shared scripts from buzzcasting-storage@${from.slice(0, 7)}`;
 		const dir = path.resolve(storageDir, repo.dir);
 		const syncArgs = dryRun ? [path.join(storageDir, "scripts/check-pnpm-pin.mjs"), "--copies", dir] : [path.join(storageDir, "scripts/check-pnpm-pin.mjs"), "--sync", dir];
 		const synced = run(process.execPath, syncArgs, storageDir);
@@ -208,13 +218,11 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 		}
 		if (synced.status === EXIT_OK) {
 			log(`${repo.name}: already canonical`);
-			clean.push(repo.name);
-			continue;
+			return false;
 		}
 		if (dryRun) {
 			log(`${repo.name}: differs`);
-			updated.push(repo.name);
-			continue;
+			return true;
 		}
 
 		if (repo.push === "follow") {
@@ -224,45 +232,72 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
 			must(run("git", ["reset", "--hard", "origin/main"], dir), `${repo.name}: adopt origin/main`);
 			log(`${repo.name}: adopted origin/main`);
-			updated.push(repo.name);
-			continue;
+			return true;
 		}
 
 		must(run("git", ["add", "-A", "--", ...SHARED_FILES], dir), `${repo.name}: git add`);
 		const staged = run("git", ["diff", "--cached", "--quiet"], dir);
 		if (staged.status === 0) {
 			log(`${repo.name}: nothing staged after the sync`);
-			clean.push(repo.name);
-			continue;
+			return false;
 		}
 		must(run("git", ["commit", "-m", message], dir), `${repo.name}: git commit`);
 
 		if (repo.push === "main") {
 			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
 		} else if (repo.push === "scratch") {
-			const commit = must(run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
+			const pushed = must(run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
 			// Replace any branch an interrupted wave left behind instead of letting a
 			// non-fast-forward rejection block this one; the branch is disposable and
 			// only exists to carry the commit through the required check.
 			must(run("git", ["push", "--force", "origin", `HEAD:refs/heads/${BRANCH}`], dir), `${repo.name}: push scratch branch`);
-			await waitForCheck({ run, dir, head: commit, log, sleep });
+			await waitForCheck({ run, dir, head: pushed, log, sleep });
 			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
 			must(run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
 			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
 			run("git", ["push", "origin", "--delete", BRANCH], dir);
 		}
 		log(`${repo.name}: pushed`);
-		updated.push(repo.name);
+		return true;
+	};
+
+	for (const repo of repos) {
+		const written = await land(repo, commit);
+		(written ? updated : clean).push(repo.name);
+	}
+
+	// A canonical commit can land while the wave is pushing, which leaves the bytes
+	// it just wrote stale again and makes the drift run for that newer commit wait
+	// for a second wave. Re-read main once the pushes are done and, when it moved,
+	// land what the wave wrote again from it. Two passes is the ceiling: a third
+	// move means pushes are still coming and the next wave's drift run will catch
+	// them.
+	const RESYNC_PASSES = 2;
+	if (!dryRun && updated.length > 0) {
+		for (let pass = 0; pass < RESYNC_PASSES; pass += 1) {
+			must(run("git", ["fetch", "origin"], storageDir), "git fetch");
+			const moved = must(run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
+			if (moved === commit) {
+				break;
+			}
+			log(`origin/main moved to ${moved.slice(0, 7)} while the wave was pushing; landing what it wrote again`);
+			commit = moved;
+			for (const repo of repos) {
+				if (updated.includes(repo.name)) {
+					await land(repo, commit);
+				}
+			}
+		}
 	}
 
 	if (!dryRun && updated.length > 0) {
-		// The drift check on this commit is what proves the siblings actually took
-		// the copies; a cancelled or failed run there used to be noticed only by
-		// whoever happened to look at the Actions tab.
+		// The drift check on the commit the copies now carry is what proves the
+		// siblings actually took them; a cancelled or failed run there used to be
+		// noticed only by whoever happened to look at the Actions tab.
 		await waitForCheck({
 			run,
 			dir: storageDir,
-			head,
+			head: commit,
 			log,
 			sleep,
 			workflow: DRIFT_WORKFLOW,

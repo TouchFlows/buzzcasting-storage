@@ -39,18 +39,22 @@ function ok(stdout = ""): Result {
  * A runner that answers from a script of results, and records every call so the
  * test can assert the order of the wave.
  */
-function runner(options: { syncStatus?: Record<string, number>; checks?: GhResponse[]; drift?: GhResponse[]; storageDirty?: string } = {}) {
-	const { syncStatus = {}, checks = [{ conclusion: "success" }], drift = [{ conclusion: "success" }], storageDirty = "" } = options;
+function runner(options: { syncStatus?: Record<string, number | number[]>; checks?: GhResponse[]; drift?: GhResponse[]; storageDirty?: string; main?: string | string[] } = {}) {
+	const { syncStatus = {}, checks = [{ conclusion: "success" }], drift = [{ conclusion: "success" }], storageDirty = "", main = "aaaaaaa1" } = options;
 	const calls: Call[] = [];
 	const checkResults = [...checks];
 	const driftResults = [...drift];
+	// Successive answers for `rev-parse origin/main`: the check at the start of the
+	// wave, then the one after its pushes. The last value sticks.
+	const mains = Array.isArray(main) ? [...main] : [main];
+	const syncs = new Map(Object.entries(syncStatus));
 	const run = (command: string, args: string[], cwd: string): Result => {
 		calls.push({ command, args, cwd });
 		if (command === "git" && args[0] === "status") {
 			return ok(storageDirty);
 		}
 		if (command === "git" && args[0] === "rev-parse") {
-			return ok("aaaaaaa1\n");
+			return ok(args[1] === "origin/main" ? `${mains.length > 1 ? mains.shift()! : mains[0]}\n` : "aaaaaaa1\n");
 		}
 		if (command === "git" && args[0] === "diff" && args[1] === "--cached") {
 			return { status: 1, stdout: "", stderr: "" };
@@ -58,7 +62,8 @@ function runner(options: { syncStatus?: Record<string, number>; checks?: GhRespo
 		if (command === process.execPath) {
 			const target = args[args.length - 1]!;
 			const name = REPOS.find((repo) => dirOf(repo) === target)?.name ?? target;
-			const status = syncStatus[name] ?? 1;
+			const queue = syncs.get(name);
+			const status = Array.isArray(queue) ? (queue.length > 1 ? queue.shift()! : queue[0]!) : (queue ?? 1);
 			return status === 0 ? ok() : { status, stdout: "", stderr: "differs" };
 		}
 		if (command === "gh") {
@@ -111,6 +116,35 @@ describe("rollout", () => {
 		// has passed; it is the check that the siblings took the copies.
 		expect(calls.at(-1)?.cwd).toBe(STORAGE);
 		expect(calls.at(-1)?.args).toContain("Copies drift");
+	});
+
+	it("lands what it wrote again when main moves under the wave", async () => {
+		// A canonical commit landing mid-wave leaves the copies this wave just
+		// pushed stale again; without a second pass the drift run for that commit
+		// waits for another wave instead of going green.
+		const { run, calls } = runner({
+			main: ["aaaaaaa1", "ddddddd4"],
+			syncStatus: { "buzzcasting-axa": [1, 1], "buzzcasting-utils": [1, 0], "backup": [1, 1] },
+			drift: [{ conclusion: "success", headSha: "ddddddd4" }],
+		});
+
+		const result = await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
+
+		// Every repo the wave wrote is synced from the newer commit; utils already
+		// matched it on that pass, so it is not pushed a second time.
+		const syncs = calls.filter((call) => call.command === process.execPath).map((call) => call.args.at(-1));
+		expect(syncs).toEqual([dirOf(AXA), dirOf(UTILS), dirOf(BACKUP), dirOf(AXA), dirOf(UTILS), dirOf(BACKUP)]);
+
+		const messages = calls
+			.filter((call) => call.cwd === dirOf(AXA) && call.args[0] === "commit")
+			.map((call) => call.args[2]);
+		expect(messages).toEqual([
+			"chore(scripts): sync the shared scripts from buzzcasting-storage@aaaaaaa",
+			"chore(scripts): sync the shared scripts from buzzcasting-storage@ddddddd",
+		]);
+
+		// The drift run that decides the wave is the one for the newer commit.
+		expect(result.updated).toEqual(["buzzcasting-axa", "buzzcasting-utils", "backup"]);
 	});
 
 	it("does nothing when every checkout is canonical", async () => {

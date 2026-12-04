@@ -67,7 +67,6 @@ jobs:
         if: github.event_name == 'push'
         run: node scripts/check-copies-in-sync.mjs --wait 600
         env:
-          # a wave takes minutes to land; the 20s default would spend a poll each
-          # time on a handful of requests that cannot have changed yet
-          CHECK_COPIES_POLL_MS: '60000'
+          # the check re-checks every 30s by default; a faster poll would mostly
+          # re-read utils through a CDN that lags its push by up to a minute
           COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}

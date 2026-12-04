@@ -53,7 +53,10 @@ function checkSiblings(dir: string) {
 // The retry path needs a fetch that fails, so the check is pointed at a local
 // server through CHECK_COPIES_ORIGIN. Only buzzcasting-utils is public, so a run
 // with no token fetches its three files and skips the four private repos.
-async function originServer(statusFor: (url: string, attempt: number) => number) {
+async function originServer(
+	statusFor: (url: string, attempt: number) => number,
+	bodyFor?: (url: string) => string | undefined,
+) {
 	const attempts = new Map<string, number>();
 	const server = createServer((request, response) => {
 		const url = request.url ?? "";
@@ -65,6 +68,11 @@ async function originServer(statusFor: (url: string, attempt: number) => number)
 			return;
 		}
 		response.writeHead(200, { "content-type": "text/plain" });
+		const override = bodyFor?.(url);
+		if (override !== undefined) {
+			response.end(override);
+			return;
+		}
 		const name = basename(url);
 		if (name.endsWith(".yml")) {
 			response.end("jobs:\n  age-gate:\n    steps:\n      - run: node scripts/check-pnpm-pin.mjs --copies\n");
@@ -228,6 +236,55 @@ describe("fetch failures", () => {
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain("waiting for the wave");
 			expect(result.stdout).toContain("ok (1 of 5 siblings compared, all match");
+		} finally {
+			await server.close();
+		}
+	}, 20_000);
+});
+
+// A wave in flight leaves a copy stale on purpose, so a wait run has nothing to
+// retry: the next pass reads it again anyway, and three reads plus two sleeps per
+// file would put the poll interval behind the pass's own sleeps.
+describe("wait cadence", () => {
+	// One stale copy served for buzzcasting-utils, everything else canonical.
+	function staleAgeGate() {
+		const current = readFileSync(join(__dirname, "..", "scripts", "check-age-gate.mjs"), "utf8");
+		return current.replace("EXIT_UNUSABLE = 2", "EXIT_UNUSABLE = 3");
+	}
+
+	it("reads a differing copy once per pass while waiting", async () => {
+		const stale = staleAgeGate();
+		const server = await originServer(
+			() => 200,
+			(url) => (url.endsWith("check-age-gate.mjs") ? stale : undefined),
+		);
+		try {
+			const result = await checkOrigin(server.origin, ["--wait", "1"], { CHECK_COPIES_POLL_MS: "50" });
+
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain("waiting for the wave");
+			// every copy and the workflow are read once per pass; a retried file
+			// would stand out with three reads where the others have one
+			expect(new Set(server.attempts.values()).size).toBe(1);
+		} finally {
+			await server.close();
+		}
+	}, 20_000);
+
+	// Without a wait the answer is final, so the CDN lag that can serve the
+	// previous main for a minute is still worth the retries.
+	it("still retries a differing copy when the run is not waiting", async () => {
+		const stale = staleAgeGate();
+		const server = await originServer(
+			() => 200,
+			(url) => (url.endsWith("check-age-gate.mjs") ? stale : undefined),
+		);
+		try {
+			const result = await checkOrigin(server.origin);
+
+			expect(result.status).toBe(1);
+			const staleReads = [...server.attempts.entries()].filter(([url]) => url.endsWith("check-age-gate.mjs"));
+			expect(staleReads.map(([, count]) => count)).toEqual([3]);
 		} finally {
 			await server.close();
 		}

@@ -31,7 +31,10 @@
  *   node scripts/check-copies-in-sync.mjs [--wait seconds]
  *
  * --wait re-checks until a wave has landed or the seconds run out, so a push to
- * main does not need a manual re-run: its first pass is expected to differ.
+ * main does not need a manual re-run: its first pass is expected to differ. A
+ * wait run re-reads every copy on its next pass, so a copy that differs is not
+ * retried inside a pass -- the retry is for a one-shot run, whose answer is
+ * final -- and the poll interval alone decides how soon the wave is noticed.
  *
  * A sibling that errors is retried, because a reset connection or a 5xx from the
  * CDN says nothing about the bytes; only the last attempt decides. A green run
@@ -186,7 +189,7 @@ async function readWithRetries(sibling, repoPath, token) {
 	return { text, lastError };
 }
 
-async function compare() {
+async function compare({ retry = true } = {}) {
 	const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 	const mine = new Map();
 	for (const file of SHARED_FILES) {
@@ -213,8 +216,10 @@ async function compare() {
 			// the copy that just landed, so different bytes get the longer wait. An
 			// error says nothing about the bytes at all -- a reset connection or a
 			// 5xx can pass on the next attempt -- so it is retried sooner rather
-			// than failing the job on the first one.
-			const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR ? 1 : 3;
+			// than failing the job on the first one. A wait run is the exception:
+			// its next pass reads the same file again anyway, so retrying a
+			// difference here would only add a few seconds per file to every pass.
+			const attempts = process.env.CHECK_COPIES_SIBLINGS_DIR || !retry ? 1 : 3;
 			for (let attempt = 1; attempt <= attempts; attempt += 1) {
 				try {
 					theirs = scriptDigest(await readSibling(sibling, file, token));
@@ -331,15 +336,19 @@ function problems({ drifted, unreadable, unwatched }) {
 async function main() {
 	const waitIndex = process.argv.indexOf("--wait");
 	const waitSeconds = waitIndex === -1 ? 0 : Number(process.argv[waitIndex + 1]);
-	const pollMs = Number(process.env.CHECK_COPIES_POLL_MS ?? 20_000);
-	let state = await compare();
+	const waiting = Number.isFinite(waitSeconds) && waitSeconds > 0;
+	const pollMs = Number(process.env.CHECK_COPIES_POLL_MS ?? 30_000);
+	// Every pass of a wait run is followed by another one, so a copy that differs
+	// now is expected and gets re-read regardless; retrying it would spend 4s per
+	// file inside the pass and make the poll interval the shorter of the two.
+	let state = await compare({ retry: !waiting });
 	const deadline = Date.now() + (Number.isFinite(waitSeconds) ? waitSeconds : 0) * 1_000;
 	while (problems(state) && Date.now() < deadline) {
 		console.log(
 			`check-copies-in-sync: waiting for the wave (${state.drifted.length} drifted, ${state.unreadable.length} unreadable, ${state.unwatched.length} unwatched); checking again in ${Math.round(pollMs / 1_000)}s`,
 		);
 		await new Promise((resolve) => setTimeout(resolve, pollMs));
-		state = await compare();
+		state = await compare({ retry: !waiting });
 	}
 	report(state);
 }
