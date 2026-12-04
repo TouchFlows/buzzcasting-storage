@@ -7,6 +7,16 @@ import { rollout, waitForCheck } from "../scripts/rollout-copies.mjs";
 interface Result { status: number | null; stdout: string; stderr: string }
 interface Call { command: string; args: string[]; cwd: string }
 interface Check { conclusion: string; headSha?: string }
+// One `gh run list` answer: a single run, or the whole newest-first list.
+type GhResponse = Check | Check[];
+
+function runsOf(response: GhResponse) {
+	return (Array.isArray(response) ? response : [response]).map((check) => ({
+		headSha: check.headSha ?? "aaaaaaa1",
+		status: check.conclusion === "pending" ? "in_progress" : "completed",
+		conclusion: check.conclusion,
+	}));
+}
 
 // Absolute so the expectations resolve the same way on every platform; the
 // script resolves each repo's dir against it with path.resolve.
@@ -29,7 +39,7 @@ function ok(stdout = ""): Result {
  * A runner that answers from a script of results, and records every call so the
  * test can assert the order of the wave.
  */
-function runner(options: { syncStatus?: Record<string, number>; checks?: Check[]; drift?: Check[]; storageDirty?: string } = {}) {
+function runner(options: { syncStatus?: Record<string, number>; checks?: GhResponse[]; drift?: GhResponse[]; storageDirty?: string } = {}) {
 	const { syncStatus = {}, checks = [{ conclusion: "success" }], drift = [{ conclusion: "success" }], storageDirty = "" } = options;
 	const calls: Call[] = [];
 	const checkResults = [...checks];
@@ -53,13 +63,8 @@ function runner(options: { syncStatus?: Record<string, number>; checks?: Check[]
 		}
 		if (command === "gh") {
 			const queue = args.includes("Copies drift") ? driftResults : checkResults;
-			const check = queue.length > 1 ? queue.shift()! : queue[0]!;
-			const { conclusion } = check;
-			return ok(
-				JSON.stringify([
-					{ headSha: check.headSha ?? "aaaaaaa1", status: conclusion === "pending" ? "in_progress" : "completed", conclusion },
-				]),
-			);
+			const response = queue.length > 1 ? queue.shift()! : queue[0]!;
+			return ok(JSON.stringify(runsOf(response)));
 		}
 		return ok();
 	};
@@ -147,7 +152,19 @@ describe("rollout", () => {
 		const drift = calls.filter((call) => call.command === "gh" && call.args.includes("Copies drift"));
 		expect(drift).toHaveLength(1);
 		expect(drift[0]?.cwd).toBe(STORAGE);
-		expect(drift[0]?.args).toEqual(["run", "list", "--branch", "main", "--workflow", "Copies drift", "--limit", "1", "--json", "status,conclusion,headSha"]);
+		expect(drift[0]?.args).toEqual(["run", "list", "--branch", "main", "--workflow", "Copies drift", "--limit", "5", "--json", "status,conclusion,headSha"]);
+	});
+
+	it("does not fail when a newer drift run has taken over from the cancelled one", async () => {
+		// `cancel-in-progress` kills this commit's check as soon as the next push
+		// starts its own; the newer run is the one that decides the newer commit.
+		const { run } = runner({
+			drift: [[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }]],
+		});
+
+		const result = await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
+
+		expect(result.updated).toEqual(["buzzcasting-axa", "buzzcasting-utils", "backup"]);
 	});
 
 	it("does not fail a wave whose commit has no drift run", async () => {
@@ -209,6 +226,30 @@ describe("waitForCheck", () => {
 
 		expect(conclusion).toBe("success");
 		expect(sleeps).toBe(2);
+	});
+
+	it("reports a cancelled run that a newer run superseded as fine", async () => {
+		const { run } = runner({ checks: [[{ conclusion: "pending", headSha: "ccccccc3" }, { conclusion: "cancelled" }]] });
+
+		const conclusion = await waitForCheck({
+			run,
+			dir: dirOf(UTILS),
+			head: "aaaaaaa1",
+			log: () => {},
+			sleep: async () => {},
+			limit: 2,
+			allowSuperseded: true,
+		});
+
+		expect(conclusion).toBe("superseded");
+	});
+
+	it("still fails a cancelled run when nothing newer has taken over", async () => {
+		const { run } = runner({ checks: [{ conclusion: "cancelled" }] });
+
+		await expect(
+			waitForCheck({ run, dir: dirOf(UTILS), head: "aaaaaaa1", log: () => {}, sleep: async () => {}, limit: 2, allowSuperseded: true }),
+		).rejects.toThrow(/finished cancelled/);
 	});
 
 	it("gives up after the last attempt", async () => {

@@ -93,7 +93,9 @@ function must(result, what) {
  * @param {string} [options.workflow] the workflow whose run is awaited
  * @param {string} [options.branch] the branch that run belongs to
  * @param {number} [options.attempts] how many polls before giving up
+ * @param {number} [options.limit] how many runs to look at, newest first
  * @param {boolean} [options.optional] a commit with no run returns instead of failing
+ * @param {boolean} [options.allowSuperseded] a cancelled run for an older commit is fine
  * @returns {Promise<string>} the conclusion that let the wave continue
  */
 export async function waitForCheck({
@@ -105,27 +107,38 @@ export async function waitForCheck({
 	workflow = REQUIRED_CHECK,
 	branch = BRANCH,
 	attempts = POLL_ATTEMPTS,
+	limit = 1,
 	optional = false,
+	allowSuperseded = false,
 }) {
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
 		const result = must(
-			run("gh", ["run", "list", "--branch", branch, "--workflow", workflow, "--limit", "1", "--json", "status,conclusion,headSha"], dir),
+			run("gh", ["run", "list", "--branch", branch, "--workflow", workflow, "--limit", String(limit), "--json", "status,conclusion,headSha"], dir),
 			"gh run list",
 		);
-		const [latest] = JSON.parse(result.stdout || "[]");
+		const runs = JSON.parse(result.stdout || "[]");
 		// A leftover branch carries the previous wave's run, and that run may be a
 		// failure that would stop this wave before its own run even appears. Only a
 		// run for the commit just pushed counts.
-		if (latest?.headSha !== head) {
+		const index = runs.findIndex((candidate) => candidate?.headSha === head);
+		if (index === -1) {
 			log(`  waiting for a run of ${head.slice(0, 7)} for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
 			await sleep();
 			continue;
 		}
+		const latest = runs[index];
 		if (latest.status === "completed") {
-			if (latest.conclusion !== "success") {
-				throw new Error(`${workflow} on ${branch} finished ${latest.conclusion}`);
+			if (latest.conclusion === "success") {
+				return latest.conclusion;
 			}
-			return latest.conclusion;
+			// `cancel-in-progress` kills this commit's check when a newer one starts,
+			// and the newer run is the one that decides the newer commit. Failing the
+			// wave for that would trade the old silence for a false red.
+			if (allowSuperseded && latest.conclusion === "cancelled" && index > 0) {
+				log(`  ${workflow} for ${head.slice(0, 7)} was cancelled by a newer run for ${String(runs[0]?.headSha).slice(0, 7)}`);
+				return "superseded";
+			}
+			throw new Error(`${workflow} on ${branch} finished ${latest.conclusion}`);
 		}
 		log(`  waiting for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
 		await sleep();
@@ -242,7 +255,9 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 			workflow: DRIFT_WORKFLOW,
 			branch: DRIFT_BRANCH,
 			attempts: DRIFT_ATTEMPTS,
+			limit: 5,
 			optional: true,
+			allowSuperseded: true,
 		});
 	}
 
