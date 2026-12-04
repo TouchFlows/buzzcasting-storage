@@ -74,10 +74,14 @@ const POLL_MS = 15_000;
 // leaving a red or cancelled run as the only record.
 const DRIFT_WORKFLOW = "Copies drift";
 const DRIFT_BRANCH = "main";
-// 60 polls of 15s is 15 minutes, past the 12-minute `timeout-minutes` on the
-// workflow itself: a drift run slower than the old 5-minute ceiling but still
-// healthy has to be waited out, not turned into a failed wave.
-const DRIFT_ATTEMPTS = 60;
+// The drift job's own `timeout-minutes: 12` is the outer bound, and its check
+// gives up after `--wait 600`. 44 polls of 15s is 11 minutes: inside both, so a
+// run still in progress at this ceiling is one GitHub is about to kill rather
+// than one worth waiting for, and the wave says so instead of outliving it.
+const DRIFT_ATTEMPTS = 44;
+
+/** How long the wave waits for this repo's drift run, in milliseconds. */
+export const DRIFT_WAIT_MS = DRIFT_ATTEMPTS * POLL_MS;
 
 /**
  * Run one command and fail the wave when it does.

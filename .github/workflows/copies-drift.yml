@@ -41,8 +41,9 @@ jobs:
   siblings:
     name: sibling copies
     runs-on: ubuntu-latest
-    # --wait 600 read as ten idle minutes, so cap the job just above it rather
-    # than leaving GitHub's six-hour default to catch a hang
+    # --wait 600 can idle for ten minutes, and the wave waits 11 minutes for this
+    # run; twelve keeps the cap above both, rather than leaving GitHub's six-hour
+    # default to catch a hang or letting the wave outlive the run it watches
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4

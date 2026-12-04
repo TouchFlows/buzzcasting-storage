@@ -56,37 +56,52 @@ function checkSiblings(dir: string) {
 async function originServer(
 	statusFor: (url: string, attempt: number) => number,
 	bodyFor?: (url: string) => string | undefined,
+	delayMs = 0,
 ) {
 	const attempts = new Map<string, number>();
-	const server = createServer((request, response) => {
+	// How many requests were open at once, so a test can tell parallel reads from
+	// sequential ones; delayMs holds each answer open long enough to see it.
+	let inFlight = 0;
+	let peak = 0;
+	const server = createServer(async (request, response) => {
 		// the path only: the check asks the contents API with ?ref=main, and the
 		// query would break both the file lookup below and the assertions
 		const url = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-		const attempt = (attempts.get(url) ?? 0) + 1;
-		attempts.set(url, attempt);
-		const status = statusFor(url, attempt);
-		if (status !== 200) {
-			response.writeHead(status).end("no");
-			return;
+		inFlight += 1;
+		peak = Math.max(peak, inFlight);
+		try {
+			if (delayMs > 0) {
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+			}
+			const attempt = (attempts.get(url) ?? 0) + 1;
+			attempts.set(url, attempt);
+			const status = statusFor(url, attempt);
+			if (status !== 200) {
+				response.writeHead(status).end("no");
+				return;
+			}
+			response.writeHead(200, { "content-type": "text/plain" });
+			const override = bodyFor?.(url);
+			if (override !== undefined) {
+				response.end(override);
+				return;
+			}
+			const name = basename(url);
+			if (name.endsWith(".yml")) {
+				response.end("jobs:\n  age-gate:\n    steps:\n      - run: node scripts/check-pnpm-pin.mjs --copies\n");
+				return;
+			}
+			response.end(readFileSync(join(__dirname, "..", "scripts", name), "utf8"));
+		} finally {
+			inFlight -= 1;
 		}
-		response.writeHead(200, { "content-type": "text/plain" });
-		const override = bodyFor?.(url);
-		if (override !== undefined) {
-			response.end(override);
-			return;
-		}
-		const name = basename(url);
-		if (name.endsWith(".yml")) {
-			response.end("jobs:\n  age-gate:\n    steps:\n      - run: node scripts/check-pnpm-pin.mjs --copies\n");
-			return;
-		}
-		response.end(readFileSync(join(__dirname, "..", "scripts", name), "utf8"));
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
 	const { port } = server.address() as AddressInfo;
 	return {
 		origin: `http://127.0.0.1:${port}`,
 		attempts,
+		peak: () => peak,
 		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
 	};
 }
@@ -345,6 +360,21 @@ describe("read path", () => {
 
 	// Without the secret the public repo is the only one compared, and raw is what
 	// keeps that read out of the 60-an-hour anonymous contents budget.
+	// A pass used to read twenty files one after another, which cost about five
+	// seconds and was then added to the poll interval; the reads are independent,
+	// so they have to overlap.
+	it("reads the siblings together rather than one after another", async () => {
+		const server = await originServer(() => 200, undefined, 50);
+		try {
+			const result = await checkOrigin(server.origin, [], { COPIES_TOKEN: "token" });
+
+			expect(result.status).toBe(0);
+			expect(server.peak()).toBeGreaterThan(1);
+		} finally {
+			await server.close();
+		}
+	});
+
 	it("reads the public sibling from raw when there is no token", async () => {
 		const server = await originServer(() => 200);
 		try {

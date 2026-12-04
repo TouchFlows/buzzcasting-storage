@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { rollout, waitForCheck } from "../scripts/rollout-copies.mjs";
+import { DRIFT_WAIT_MS, rollout, waitForCheck } from "../scripts/rollout-copies.mjs";
 
 interface Result { status: number | null; stdout: string; stderr: string }
 interface Call { command: string; args: string[]; cwd: string }
@@ -145,6 +146,16 @@ describe("rollout", () => {
 
 		// The drift run that decides the wave is the one for the newer commit.
 		expect(result.updated).toEqual(["buzzcasting-axa", "buzzcasting-utils", "backup"]);
+	});
+
+	it("waits for the drift run for less time than that job is allowed to live", async () => {
+		// The workflow's `timeout-minutes` is the outer bound: waiting past it would
+		// leave the wave watching a run GitHub has already killed.
+		const workflow = readFileSync(path.join(__dirname, "..", ".github/workflows/copies-drift.yml"), "utf8");
+		const minutes = Number(/timeout-minutes:\s*(\d+)/.exec(workflow)?.[1]);
+
+		expect(minutes).toBeGreaterThan(0);
+		expect(DRIFT_WAIT_MS).toBeLessThan(minutes * 60_000);
 	});
 
 	it("does nothing when every checkout is canonical", async () => {

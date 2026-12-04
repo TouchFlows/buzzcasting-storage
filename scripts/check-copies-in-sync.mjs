@@ -207,6 +207,72 @@ async function readWithRetries(sibling, repoPath, token, retry = true) {
 	return { text, lastError };
 }
 
+/**
+ * One copy of one shared file, read and classified against the canonical bytes.
+ *
+ * @param {{ repo: string }} sibling
+ * @param {string} file path inside the repo, as listed in SHARED_FILES
+ * @param {string} canonical this repo's digest for the file
+ * @param {string | undefined} token COPIES_TOKEN, when there is one
+ * @param {boolean} retry whether a read is worth retrying inside the pass
+ * @returns {Promise<{ drifted?: object, unreadable?: object }>} the problem, if any
+ */
+async function readCopy(sibling, file, canonical, token, retry) {
+	let theirs = null;
+	let lastError = null;
+	// The contents API can serve an answer from just before a sibling push for a
+	// minute, which would read as drift on the copy that just landed, so different
+	// bytes get the longer wait. An error says nothing about the bytes at all -- a
+	// reset connection or a 5xx can pass on the next attempt -- so it is retried
+	// sooner rather than failing the job on the first one. A wait run is the
+	// exception: its next pass reads the same file again anyway, so retrying a
+	// difference here would only add a few seconds per file to every pass.
+	const attempts = attemptsFor(retry);
+	for (let attempt = 1; attempt <= attempts; attempt += 1) {
+		try {
+			theirs = scriptDigest(await readSibling(sibling, file, token));
+			lastError = null;
+		} catch (error) {
+			theirs = null;
+			lastError = error;
+		}
+		if (theirs !== null && theirs === canonical) {
+			break;
+		}
+		if (attempt < attempts) {
+			await new Promise((resolve) => setTimeout(resolve, lastError ? 250 : 2_000));
+		}
+	}
+	if (theirs === null) {
+		return { unreadable: { repo: sibling.repo, file, lastError } };
+	}
+	if (theirs !== canonical) {
+		return { drifted: { repo: sibling.repo, file, theirs, mine: canonical } };
+	}
+	return {};
+}
+
+/**
+ * The workflow that has to keep running the copy check in a sibling: a copy that
+ * is never re-checked there is as good as missing.
+ *
+ * @param {{ repo: string }} sibling
+ * @param {string | undefined} token COPIES_TOKEN, when there is one
+ * @param {boolean} retry whether a read is worth retrying inside the pass
+ * @returns {Promise<{ repo: string, workflow: string, reason: string } | null>} the problem, if any
+ */
+async function readWorkflow(sibling, token, retry) {
+	const workflow = COPY_WORKFLOW[sibling.repo];
+	const watched = await readWithRetries(sibling, workflow, token, retry);
+	if (watched.text === null) {
+		return { repo: sibling.repo, workflow, reason: `could not be read (${watched.lastError?.message ?? "no response"})` };
+	}
+	if (!watched.text.includes(COPY_STEP)) {
+		return { repo: sibling.repo, workflow, reason: `does not run ${COPY_STEP}` };
+	}
+	return null;
+}
+
 async function compare({ retry = true } = {}) {
 	const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 	const mine = new Map();
@@ -219,53 +285,35 @@ async function compare({ retry = true } = {}) {
 	const plan = siblingSources(Boolean(token) || Boolean(process.env.CHECK_COPIES_SIBLINGS_DIR));
 	const unverified = plan.filter((sibling) => sibling.source === "skipped").map((sibling) => sibling.repo);
 
+	// Twenty reads, one after another, made a pass cost about five seconds -- and
+	// the poll interval was added on top of that. They are independent requests to
+	// the same API, so they now go together and a pass costs one read's latency.
+	const results = await Promise.all(
+		plan
+			.filter((sibling) => sibling.source !== "skipped")
+			.map(async (sibling) => {
+				const [copies, unwatched] = await Promise.all([
+					Promise.all(SHARED_FILES.map((file) => readCopy(sibling, file, mine.get(file), token, retry))),
+					readWorkflow(sibling, token, retry),
+				]);
+				return { copies, unwatched };
+			}),
+	);
+
 	const drifted = [];
 	const unreadable = [];
 	const unwatched = [];
-	for (const sibling of plan) {
-		if (sibling.source === "skipped") {
-			continue;
-		}
-		for (const file of SHARED_FILES) {
-			let theirs = null;
-			let lastError = null;
-			// The contents API can serve an answer from just before a sibling push
-			// for a minute, which would read as drift on the copy that just landed,
-			// so different bytes get the longer wait. An error says nothing about
-			// the bytes at all -- a reset connection or a 5xx can pass on the next
-			// attempt -- so it is retried sooner rather than failing the job on the
-			// first one. A wait run is the exception:
-			// its next pass reads the same file again anyway, so retrying a
-			// difference here would only add a few seconds per file to every pass.
-			const attempts = attemptsFor(retry);
-			for (let attempt = 1; attempt <= attempts; attempt += 1) {
-				try {
-					theirs = scriptDigest(await readSibling(sibling, file, token));
-					lastError = null;
-				} catch (error) {
-					theirs = null;
-					lastError = error;
-				}
-				if (theirs !== null && theirs === mine.get(file)) {
-					break;
-				}
-				if (attempt < attempts) {
-					await new Promise((resolve) => setTimeout(resolve, lastError ? 250 : 2_000));
-				}
+	for (const result of results) {
+		for (const copy of result.copies) {
+			if (copy.drifted) {
+				drifted.push(copy.drifted);
 			}
-			if (theirs === null) {
-				unreadable.push({ repo: sibling.repo, file, lastError });
-			} else if (theirs !== mine.get(file)) {
-				drifted.push({ repo: sibling.repo, file, theirs, mine: mine.get(file) });
+			if (copy.unreadable) {
+				unreadable.push(copy.unreadable);
 			}
 		}
-
-		const workflow = COPY_WORKFLOW[sibling.repo];
-		const watched = await readWithRetries(sibling, workflow, token, retry);
-		if (watched.text === null) {
-			unwatched.push({ repo: sibling.repo, workflow, reason: `could not be read (${watched.lastError?.message ?? "no response"})` });
-		} else if (!watched.text.includes(COPY_STEP)) {
-			unwatched.push({ repo: sibling.repo, workflow, reason: `does not run ${COPY_STEP}` });
+		if (result.unwatched) {
+			unwatched.push(result.unwatched);
 		}
 	}
 
