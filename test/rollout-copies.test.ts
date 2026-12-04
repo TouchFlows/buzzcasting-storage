@@ -172,7 +172,28 @@ describe("rollout", () => {
 		);
 		const utils = calls.filter((call) => call.cwd === dirOf(UTILS));
 		expect(utils.some((call) => call.args.join(" ") === "push origin main")).toBe(false);
-		expect(calls.some((call) => call.cwd === dirOf(BACKUP))).toBe(false);
+		// The other checkouts are pushed while the scan runs, so a failed scan leaves
+		// them updated and utils behind; the drift check on main names utils as the
+		// one that did not take the copies.
+		expect(calls.some((call) => call.cwd === dirOf(AXA) && call.args.join(" ") === "push origin main")).toBe(true);
+		expect(calls.some((call) => call.args.includes("Copies drift"))).toBe(false);
+	});
+
+	it("pushes the other checkouts while utils waits on its required check", async () => {
+		// utils' main is gated by a status check on GitHub, and nothing else in the
+		// wave depends on it, so the other checkouts must not queue behind that wait.
+		const { run, calls } = runner();
+		await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
+
+		const indexOf = (cwd: string, joined: string) => calls.findIndex((call) => call.cwd === cwd && call.args.join(" ") === joined);
+		const scratch = indexOf(dirOf(UTILS), "push --force origin HEAD:refs/heads/ci/copies-wave");
+		const backup = indexOf(dirOf(BACKUP), "reset --hard origin/main");
+		const utilsMain = indexOf(dirOf(UTILS), "push origin main");
+
+		expect(scratch).toBeGreaterThan(-1);
+		expect(backup).toBeGreaterThan(scratch);
+		// the merge and the main push wait for the scan, after the other checkouts
+		expect(utilsMain).toBeGreaterThan(backup);
 	});
 
 	it("stops the wave when the drift check for its commit was cancelled", async () => {

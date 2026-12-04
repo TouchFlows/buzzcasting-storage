@@ -39,7 +39,10 @@
  * main does not need a manual re-run: its first pass is expected to differ. A
  * wait run re-reads every copy on its next pass, so a copy that differs is not
  * retried inside a pass -- the retry is for a one-shot run, whose answer is
- * final -- and the poll interval alone decides how soon the wave is noticed.
+ * final -- and the poll interval alone decides how soon the wave is noticed. It
+ * starts at 5s and backs off to 30s: a wave usually lands inside a minute, and
+ * past that the contents API's own minute-long cache makes a faster poll
+ * pointless.
  *
  * A sibling that errors is retried, because a reset connection or a 5xx from the
  * CDN says nothing about the bytes; only the last attempt decides. A green run
@@ -348,21 +351,47 @@ function problems({ drifted, unreadable, unwatched }) {
 // somebody re-ran it by hand. --wait N re-checks until every compared sibling
 // matches or N seconds pass; a pull request cannot be satisfied before the
 // merge, so it runs without the wait and fails with the order to follow.
+const POLL_START_MS = 5_000;
+const POLL_MAX_MS = 30_000;
+
+/**
+ * How long to wait before the next pass of a wait run.
+ *
+ * Exported so the backoff is tested without spending the time it describes.
+ * `CHECK_COPIES_POLL_MS` still pins a single interval, which is how the wait
+ * tests keep a 600s check down to fractions of a second.
+ *
+ * @param {number} pass how many passes have already run
+ * @param {number} [override] CHECK_COPIES_POLL_MS, when it is set
+ * @returns {number} milliseconds until the next pass
+ */
+export function pollDelayMs(pass, override) {
+	if (override !== undefined) {
+		return override;
+	}
+	// 5s for three passes, then 10s, 20s and the 30s ceiling: a wave that lands
+	// in its first half-minute is noticed within a few seconds of landing, and a
+	// run that lasts the full 600s stays around 700 reads, well inside a token's
+	// 5000 an hour.
+	return Math.min(POLL_MAX_MS, POLL_START_MS * 2 ** Math.floor(pass / 3));
+}
+
 async function main() {
 	const waitIndex = process.argv.indexOf("--wait");
 	const waitSeconds = waitIndex === -1 ? 0 : Number(process.argv[waitIndex + 1]);
 	const waiting = Number.isFinite(waitSeconds) && waitSeconds > 0;
-	const pollMs = Number(process.env.CHECK_COPIES_POLL_MS ?? 30_000);
+	const pollOverride = process.env.CHECK_COPIES_POLL_MS === undefined ? undefined : Number(process.env.CHECK_COPIES_POLL_MS);
 	// Every pass of a wait run is followed by another one, so a copy that differs
 	// now is expected and gets re-read regardless; retrying it would spend 4s per
 	// file inside the pass and make the poll interval the shorter of the two.
 	let state = await compare({ retry: !waiting });
 	const deadline = Date.now() + (Number.isFinite(waitSeconds) ? waitSeconds : 0) * 1_000;
-	while (problems(state) && Date.now() < deadline) {
+	for (let pass = 0; problems(state) && Date.now() < deadline; pass += 1) {
+		const delay = pollDelayMs(pass, pollOverride);
 		console.log(
-			`check-copies-in-sync: waiting for the wave (${state.drifted.length} drifted, ${state.unreadable.length} unreadable, ${state.unwatched.length} unwatched); checking again in ${Math.round(pollMs / 1_000)}s`,
+			`check-copies-in-sync: waiting for the wave (${state.drifted.length} drifted, ${state.unreadable.length} unreadable, ${state.unwatched.length} unwatched); checking again in ${Math.round(delay / 1_000)}s`,
 		);
-		await new Promise((resolve) => setTimeout(resolve, pollMs));
+		await new Promise((resolve) => setTimeout(resolve, delay));
 		state = await compare({ retry: !waiting });
 	}
 	report(state);

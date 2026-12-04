@@ -67,6 +67,7 @@ jobs:
         if: github.event_name == 'push'
         run: node scripts/check-copies-in-sync.mjs --wait 600
         env:
-          # the check re-checks every 30s by default; a faster poll would mostly
-          # re-read an answer the contents API caches for up to a minute
+          # the check looks every 5s at first and backs off to 30s, so a copy that
+          # lands mid-wave is noticed within seconds without re-reading an answer
+          # the contents API caches for up to a minute over and over
           COPIES_TOKEN: ${{ secrets.COPIES_TOKEN }}

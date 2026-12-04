@@ -10,6 +10,11 @@
  * gets forgotten, so this runs the sequence and stops at the first failure
  * instead of pushing half a wave.
  *
+ * Only utils has to wait on GitHub, so its scratch push goes first, the other
+ * checkouts are pushed while that scan runs, and its merge and main push are
+ * finished afterwards: the scan overlaps the rest of the wave instead of making
+ * it queue behind a status check nothing else depends on.
+ *
  * Usage:
  *   node scripts/rollout-copies.mjs             sync, commit and push every repo
  *   node scripts/rollout-copies.mjs --dry-run   report which copies differ, change nothing
@@ -202,7 +207,8 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 
 	// Sync one checkout to the canonical bytes of `from`, commit and push them.
 	// Returns whether anything was written, so the caller can tell a repo the wave
-	// updated from one that was already canonical.
+	// updated from one that was already canonical, and -- for a scratch push -- a
+	// `finish` that lands the commit on main once its required check has passed.
 	const land = async (repo, from) => {
 		const message = `chore(scripts): sync the shared scripts from buzzcasting-storage@${from.slice(0, 7)}`;
 		const dir = path.resolve(storageDir, repo.dir);
@@ -218,11 +224,11 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 		}
 		if (synced.status === EXIT_OK) {
 			log(`${repo.name}: already canonical`);
-			return false;
+			return { written: false };
 		}
 		if (dryRun) {
 			log(`${repo.name}: differs`);
-			return true;
+			return { written: true };
 		}
 
 		if (repo.push === "follow") {
@@ -232,39 +238,66 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
 			must(run("git", ["reset", "--hard", "origin/main"], dir), `${repo.name}: adopt origin/main`);
 			log(`${repo.name}: adopted origin/main`);
-			return true;
+			return { written: true };
 		}
 
 		must(run("git", ["add", "-A", "--", ...SHARED_FILES], dir), `${repo.name}: git add`);
 		const staged = run("git", ["diff", "--cached", "--quiet"], dir);
 		if (staged.status === 0) {
 			log(`${repo.name}: nothing staged after the sync`);
-			return false;
+			return { written: false };
 		}
 		must(run("git", ["commit", "-m", message], dir), `${repo.name}: git commit`);
 
 		if (repo.push === "main") {
 			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
-		} else if (repo.push === "scratch") {
-			const pushed = must(run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
-			// Replace any branch an interrupted wave left behind instead of letting a
-			// non-fast-forward rejection block this one; the branch is disposable and
-			// only exists to carry the commit through the required check.
-			must(run("git", ["push", "--force", "origin", `HEAD:refs/heads/${BRANCH}`], dir), `${repo.name}: push scratch branch`);
-			await waitForCheck({ run, dir, head: pushed, log, sleep });
-			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
-			must(run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
-			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
-			run("git", ["push", "origin", "--delete", BRANCH], dir);
+			log(`${repo.name}: pushed`);
+			return { written: true };
 		}
-		log(`${repo.name}: pushed`);
-		return true;
+
+		// The scratch branch carries the commit through a status check on GitHub.
+		// Pushing it is local work; the wait for the check and the merge that
+		// follows are returned as `finish`, so the caller can push the other
+		// checkouts while GitHub runs the check.
+		const pushed = must(run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
+		// Replace any branch an interrupted wave left behind instead of letting a
+		// non-fast-forward rejection block this one; the branch is disposable and
+		// only exists to carry the commit through the check.
+		must(run("git", ["push", "--force", "origin", `HEAD:refs/heads/${BRANCH}`], dir), `${repo.name}: push scratch branch`);
+		log(`${repo.name}: scratch branch pushed; its required check runs while the other checkouts are pushed`);
+		return {
+			written: true,
+			finish: async () => {
+				await waitForCheck({ run, dir, head: pushed, log, sleep });
+				must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
+				must(run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
+				must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
+				run("git", ["push", "origin", "--delete", BRANCH], dir);
+				log(`${repo.name}: pushed`);
+			},
+		};
+	};
+
+	// The deferred halves of the scratch pushes, drained after the loop so the
+	// scan and the other checkouts' pushes overlap.
+	const pending = [];
+	const finishPending = async () => {
+		for (const finish of pending.splice(0)) {
+			await finish();
+		}
+	};
+	const push = async (repo, from) => {
+		const outcome = await land(repo, from);
+		if (outcome.finish) {
+			pending.push(outcome.finish);
+		}
+		return outcome.written;
 	};
 
 	for (const repo of repos) {
-		const written = await land(repo, commit);
-		(written ? updated : clean).push(repo.name);
+		(await push(repo, commit)) ? updated.push(repo.name) : clean.push(repo.name);
 	}
+	await finishPending();
 
 	// A canonical commit can land while the wave is pushing, which leaves the bytes
 	// it just wrote stale again and makes the drift run for that newer commit wait
@@ -284,9 +317,10 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 			commit = moved;
 			for (const repo of repos) {
 				if (updated.includes(repo.name)) {
-					await land(repo, commit);
+					await push(repo, commit);
 				}
 			}
+			await finishPending();
 		}
 	}
 

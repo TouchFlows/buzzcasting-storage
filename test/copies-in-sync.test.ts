@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { siblingSources } from "../scripts/check-copies-in-sync.mjs";
+import { pollDelayMs, siblingSources } from "../scripts/check-copies-in-sync.mjs";
 import { SHARED_FILES } from "../scripts/check-pnpm-pin.mjs";
 
 const script = join(__dirname, "..", "scripts", "check-copies-in-sync.mjs");
@@ -307,6 +307,19 @@ describe("wait cadence", () => {
 			await server.close();
 		}
 	}, 20_000);
+});
+
+// A wave usually lands inside a minute, so the wait run looks every 5s at first;
+// past that the contents API's own minute-long cache makes a faster poll
+// pointless, and the interval backs off to 30s.
+describe("poll backoff", () => {
+	it("starts fast and backs off to the cache's own minute", () => {
+		expect([0, 1, 2, 3, 6, 9, 20].map((pass) => pollDelayMs(pass))).toEqual([5_000, 5_000, 5_000, 10_000, 20_000, 30_000, 30_000]);
+	});
+
+	it("pins one interval when CHECK_COPIES_POLL_MS is set", () => {
+		expect([0, 5, 20].map((pass) => pollDelayMs(pass, 50))).toEqual([50, 50, 50]);
+	});
 });
 
 // raw.githubusercontent.com went on serving utils' copy from before a wave for
