@@ -143,6 +143,42 @@ describe("push release tag", () => {
 		expect(result.stderr).toContain("already has v1.0.0");
 		expect(remoteTag(repo.work, "v1.0.0")).toContain(tagged);
 	});
+
+	// `fail` inside `$( )` only leaves the subshell, so a remote that cannot be
+	// read used to arrive as an empty value and be reported as "already has
+	// v1.0.0 at <nothing>" - a refusal about the wrong thing. The helper reports
+	// through `refuse` and the caller exits, so the message names the real fault.
+	it("names a failed remote read instead of reporting the tag as already pushed", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("remote", "set-url", "origin", join(repo.work, "missing-remote.git"));
+
+		const result = run(repo.work);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("cannot read refs from origin");
+		expect(result.stderr).not.toContain("already has");
+	});
+
+	// A tag can already be on the remote while the branch is not at its commit -
+	// a concurrent push moves $branch after the tag landed. The tag readback alone
+	// would call that a successful release.
+	it("refuses when the branch is not at the release commit after the push", () => {
+		const repo = repository();
+		repo.git("commit", "-q", "--allow-empty", "-m", "chore: a commit ahead");
+		const ahead = repo.git("rev-parse", "HEAD").trim();
+		repo.git("reset", "-q", "--hard", "HEAD~1");
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		expect(run(repo.work).status).toBe(0);
+		// The tag is at HEAD, so the next run only verifies; move the branch away.
+		repo.git("push", "-q", "-f", "origin", `${ahead}:refs/heads/main`);
+
+		const result = run(repo.work);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain(`${ahead.slice(0, 7)}`);
+		expect(result.stderr).toContain("after the push");
+	});
 });
 
 // The pre-push hook sees every ref a push would create, so it is the one place
