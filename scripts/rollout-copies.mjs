@@ -57,6 +57,15 @@ const BRANCH = "ci/copies-wave";
 const POLL_ATTEMPTS = 40;
 const POLL_MS = 15_000;
 
+// The other half of a wave: the drift check on this repo's main watches the
+// canonical commit and goes green once the siblings have caught up. It can be
+// cancelled or failed by things outside the wave (a superseded run, a cancelled
+// run, a sibling that did not land), so the wave waits for it too instead of
+// leaving a red or cancelled run as the only record.
+const DRIFT_WORKFLOW = "Copies drift";
+const DRIFT_BRANCH = "main";
+const DRIFT_ATTEMPTS = 20;
+
 /**
  * Run one command and fail the wave when it does.
  *
@@ -72,22 +81,35 @@ function must(result, what) {
 }
 
 /**
- * Wait for the required check on a scratch branch, then let the caller fast
- * forward main.
+ * Wait for a workflow run that belongs to one commit, then let the caller
+ * continue.
  *
  * @param {object} options
  * @param {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string }} options.run
  * @param {string} options.dir the repo checkout
- * @param {string} options.head the commit the scratch branch was just pushed for
+ * @param {string} options.head the commit the run has to belong to
  * @param {(message: string) => void} options.log
  * @param {() => Promise<void>} options.sleep
+ * @param {string} [options.workflow] the workflow whose run is awaited
+ * @param {string} [options.branch] the branch that run belongs to
  * @param {number} [options.attempts] how many polls before giving up
+ * @param {boolean} [options.optional] a commit with no run returns instead of failing
  * @returns {Promise<string>} the conclusion that let the wave continue
  */
-export async function waitForCheck({ run, dir, head, log, sleep, attempts = POLL_ATTEMPTS }) {
+export async function waitForCheck({
+	run,
+	dir,
+	head,
+	log,
+	sleep,
+	workflow = REQUIRED_CHECK,
+	branch = BRANCH,
+	attempts = POLL_ATTEMPTS,
+	optional = false,
+}) {
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
 		const result = must(
-			run("gh", ["run", "list", "--branch", BRANCH, "--workflow", REQUIRED_CHECK, "--limit", "1", "--json", "status,conclusion,headSha"], dir),
+			run("gh", ["run", "list", "--branch", branch, "--workflow", workflow, "--limit", "1", "--json", "status,conclusion,headSha"], dir),
 			"gh run list",
 		);
 		const [latest] = JSON.parse(result.stdout || "[]");
@@ -95,20 +117,25 @@ export async function waitForCheck({ run, dir, head, log, sleep, attempts = POLL
 		// failure that would stop this wave before its own run even appears. Only a
 		// run for the commit just pushed counts.
 		if (latest?.headSha !== head) {
-			log(`  waiting for a run of ${head.slice(0, 7)} on ${BRANCH} (attempt ${attempt}/${attempts})`);
+			log(`  waiting for a run of ${head.slice(0, 7)} for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
 			await sleep();
 			continue;
 		}
 		if (latest.status === "completed") {
 			if (latest.conclusion !== "success") {
-				throw new Error(`${REQUIRED_CHECK} on ${BRANCH} finished ${latest.conclusion}`);
+				throw new Error(`${workflow} on ${branch} finished ${latest.conclusion}`);
 			}
 			return latest.conclusion;
 		}
-		log(`  waiting for ${REQUIRED_CHECK} on ${BRANCH} (attempt ${attempt}/${attempts})`);
+		log(`  waiting for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
 		await sleep();
 	}
-	throw new Error(`${REQUIRED_CHECK} did not finish on ${BRANCH}; main was not updated`);
+	if (optional) {
+		// A wave that changed no shared file triggers no drift run at all.
+		log(`  no ${workflow} run for ${head.slice(0, 7)}; nothing to wait for`);
+		return "absent";
+	}
+	throw new Error(`${workflow} did not finish on ${branch}; main was not updated`);
 }
 
 /**
@@ -200,6 +227,23 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 		}
 		log(`${repo.name}: pushed`);
 		updated.push(repo.name);
+	}
+
+	if (!dryRun && updated.length > 0) {
+		// The drift check on this commit is what proves the siblings actually took
+		// the copies; a cancelled or failed run there used to be noticed only by
+		// whoever happened to look at the Actions tab.
+		await waitForCheck({
+			run,
+			dir: storageDir,
+			head,
+			log,
+			sleep,
+			workflow: DRIFT_WORKFLOW,
+			branch: DRIFT_BRANCH,
+			attempts: DRIFT_ATTEMPTS,
+			optional: true,
+		});
 	}
 
 	return { updated, clean, dryRun };

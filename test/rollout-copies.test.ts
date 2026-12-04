@@ -29,10 +29,11 @@ function ok(stdout = ""): Result {
  * A runner that answers from a script of results, and records every call so the
  * test can assert the order of the wave.
  */
-function runner(options: { syncStatus?: Record<string, number>; checks?: Check[]; storageDirty?: string } = {}) {
-	const { syncStatus = {}, checks = [{ conclusion: "success" }], storageDirty = "" } = options;
+function runner(options: { syncStatus?: Record<string, number>; checks?: Check[]; drift?: Check[]; storageDirty?: string } = {}) {
+	const { syncStatus = {}, checks = [{ conclusion: "success" }], drift = [{ conclusion: "success" }], storageDirty = "" } = options;
 	const calls: Call[] = [];
 	const checkResults = [...checks];
+	const driftResults = [...drift];
 	const run = (command: string, args: string[], cwd: string): Result => {
 		calls.push({ command, args, cwd });
 		if (command === "git" && args[0] === "status") {
@@ -51,7 +52,8 @@ function runner(options: { syncStatus?: Record<string, number>; checks?: Check[]
 			return status === 0 ? ok() : { status, stdout: "", stderr: "differs" };
 		}
 		if (command === "gh") {
-			const check = checkResults.length > 1 ? checkResults.shift()! : checkResults[0]!;
+			const queue = args.includes("Copies drift") ? driftResults : checkResults;
+			const check = queue.length > 1 ? queue.shift()! : queue[0]!;
 			const { conclusion } = check;
 			return ok(
 				JSON.stringify([
@@ -99,6 +101,11 @@ describe("rollout", () => {
 
 		const syncs = calls.filter((call) => call.command === process.execPath).map((call) => call.args.at(-1));
 		expect(syncs).toEqual([dirOf(AXA), dirOf(UTILS), dirOf(BACKUP)]);
+
+		// The wave is not done until this repo's drift run for the canonical commit
+		// has passed; it is the check that the siblings took the copies.
+		expect(calls.at(-1)?.cwd).toBe(STORAGE);
+		expect(calls.at(-1)?.args).toContain("Copies drift");
 	});
 
 	it("does nothing when every checkout is canonical", async () => {
@@ -129,11 +136,38 @@ describe("rollout", () => {
 		expect(calls.some((call) => call.cwd === dirOf(BACKUP))).toBe(false);
 	});
 
+	it("stops the wave when the drift check for its commit was cancelled", async () => {
+		// A drift run cancelled or failed for the commit just pushed used to leave
+		// the wave reporting success; only the Actions tab showed the gap.
+		const { run, calls } = runner({ drift: [{ conclusion: "cancelled" }] });
+
+		await expect(rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} })).rejects.toThrow(
+			/Copies drift on main finished cancelled/,
+		);
+		const drift = calls.filter((call) => call.command === "gh" && call.args.includes("Copies drift"));
+		expect(drift).toHaveLength(1);
+		expect(drift[0]?.cwd).toBe(STORAGE);
+		expect(drift[0]?.args).toEqual(["run", "list", "--branch", "main", "--workflow", "Copies drift", "--limit", "1", "--json", "status,conclusion,headSha"]);
+	});
+
+	it("does not fail a wave whose commit has no drift run", async () => {
+		// The drift workflow is path-filtered, so a wave that changed no shared file
+		// triggers nothing here; the newest run belongs to some other commit.
+		const { run, calls } = runner({ drift: [{ conclusion: "failure", headSha: "bbbbbbb2" }] });
+
+		const result = await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
+
+		expect(result.updated).toEqual(["buzzcasting-axa", "buzzcasting-utils", "backup"]);
+		const drift = calls.filter((call) => call.command === "gh" && call.args.includes("Copies drift"));
+		expect(drift.length).toBeGreaterThan(1);
+	});
+
 	it("reports the drift without touching a checkout in a dry run", async () => {
 		const { run, calls } = runner();
 		const result = await rollout({ storageDir: STORAGE, run, repos: REPOS, dryRun: true });
 
 		expect(result).toEqual({ updated: ["buzzcasting-axa", "buzzcasting-utils", "backup"], clean: [], dryRun: true });
+		expect(calls.some((call) => call.command === "gh")).toBe(false);
 		const syncCalls = calls.filter((call) => call.command === process.execPath);
 		expect(syncCalls.every((call) => call.args.includes("--copies"))).toBe(true);
 		expect(calls.some((call) => ["add", "commit", "push", "reset"].includes(call.args[0]!))).toBe(false);
