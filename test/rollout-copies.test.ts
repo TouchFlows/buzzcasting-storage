@@ -175,6 +175,21 @@ describe("rollout", () => {
 		expect(calls.some((call) => call.command === process.execPath)).toBe(false);
 	});
 
+	it("starts the checkouts that do not follow another remote before a follower", async () => {
+		// The plain checkouts' sync-and-push steps start together, and backup,
+		// which follows the app's remote, only starts once those have pushed.
+		const { run, calls } = runner();
+		await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
+
+		const firstCallOf = (cwd: string, joined: string) => calls.findIndex((call) => call.cwd === cwd && call.args.join(" ") === joined);
+		const backupReset = firstCallOf(dirOf(BACKUP), "reset --hard origin/main");
+		expect(backupReset).toBeGreaterThan(-1);
+		// backup only starts once the plain checkouts have pushed; utils' main
+		// push is deferred until its scratch check, so only axa's immediate
+		// push can be compared with backup's first call.
+		expect(firstCallOf(dirOf(AXA), "push origin main")).toBeLessThan(backupReset);
+	});
+
 	it("stops the wave when the required check fails", async () => {
 		const { run, calls } = runner({ checks: [{ conclusion: "failure" }] });
 

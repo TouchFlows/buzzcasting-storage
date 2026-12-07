@@ -7,8 +7,9 @@
  * follows is the same six steps every time: sync each checkout, commit, push,
  * and for buzzcasting-utils go through a scratch branch because its main requires
  * the secret scan to have passed on the commit. Doing that by hand is how a repo
- * gets forgotten, so this runs the sequence and stops at the first failure
- * instead of pushing half a wave.
+ * gets forgotten, so this starts the checkouts' sync-and-push steps
+ * together, except a repo that follows another checkout's remote (backup
+ * adopts the app's), which starts once that one has pushed.
  *
  * Only utils has to wait on GitHub, so its scratch push goes first, the other
  * checkouts are pushed while that scan runs, and its merge and main push are
@@ -298,8 +299,31 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 		return outcome.written;
 	};
 
-	for (const repo of repos) {
-		(await push(repo, commit)) ? updated.push(repo.name) : clean.push(repo.name);
+	// The sync-and-push steps of the checkouts that do not follow another
+	// checkout's remote start together, so the wave's pushes overlap; a repo
+	// that follows another (backup) starts once those have pushed, since it
+	// adopts origin/main. The results are recorded in `repos` order regardless.
+	const pushRepos = async (reposToPush, from) => {
+		const plain = [];
+		const followers = [];
+		for (const repo of reposToPush) {
+			(repo.push === "follow" ? followers : plain).push(repo);
+		}
+		const written = new Map();
+		await Promise.all(plain.map((repo) => push(repo, from).then((flag) => written.set(repo.name, flag))));
+		for (const repo of followers) {
+			written.set(repo.name, await push(repo, from));
+		}
+		return reposToPush.map((repo) => written.get(repo.name));
+	};
+
+	const writtenRepos = await pushRepos(repos, commit);
+	for (const [index, repo] of repos.entries()) {
+		if (writtenRepos[index]) {
+			updated.push(repo.name);
+		} else {
+			clean.push(repo.name);
+		}
 	}
 	await finishPending();
 
@@ -319,11 +343,8 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 			}
 			log(`origin/main moved to ${moved.slice(0, 7)} while the wave was pushing; landing what it wrote again`);
 			commit = moved;
-			for (const repo of repos) {
-				if (updated.includes(repo.name)) {
-					await push(repo, commit);
-				}
-			}
+			const toResync = repos.filter((repo) => updated.includes(repo.name));
+			await pushRepos(toResync, commit);
 			await finishPending();
 		}
 	}
