@@ -9,7 +9,10 @@
  * the secret scan to have passed on the commit. Doing that by hand is how a repo
  * gets forgotten, so this starts the checkouts' sync-and-push steps
  * together, except a repo that follows another checkout's remote (backup
- * adopts the app's), which starts once that one has pushed.
+ * adopts the app's), which starts once that one has pushed. The runner spawns a
+ * command and returns a promise for it, so "together" is real: the plain
+ * checkouts' pushes run in their own processes at the same time instead of one
+ * blocking subprocess at a time.
  *
  * Only utils has to wait on GitHub, so its scratch push goes first, the other
  * checkouts are pushed while that scan runs, and its merge and main push are
@@ -40,7 +43,7 @@
  * anonymous rate limit on the contents API when the six syncs run.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -111,7 +114,7 @@ function must(result, what) {
  * continue.
  *
  * @param {object} options
- * @param {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string }} options.run
+ * @param {(command: string, args: string[], cwd: string) => Promise<{ status: number | null, stdout: string }>} options.run
  * @param {string} options.dir the repo checkout
  * @param {string} options.head the commit the run has to belong to
  * @param {(message: string) => void} options.log
@@ -143,7 +146,7 @@ export async function waitForCheck({
 	let seen = false;
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
 		const result = must(
-			run("gh", ["run", "list", "--branch", branch, "--workflow", workflow, "--limit", String(limit), "--json", "status,conclusion,headSha"], dir),
+			await run("gh", ["run", "list", "--branch", branch, "--workflow", workflow, "--limit", String(limit), "--json", "status,conclusion,headSha"], dir),
 			"gh run list",
 		);
 		const runs = JSON.parse(result.stdout || "[]");
@@ -194,7 +197,7 @@ export async function waitForCheck({
  *
  * @param {object} options
  * @param {string} options.storageDir the buzzcasting-storage checkout
- * @param {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} options.run
+ * @param {(command: string, args: string[], cwd: string) => Promise<{ status: number | null, stdout: string, stderr: string }>} options.run
  * @param {(message: string) => void} [options.log]
  * @param {() => Promise<void>} [options.sleep]
  * @param {() => Promise<void>} [options.quickSleep] the interval for the scratch branch's scan wait; defaults to `sleep`
@@ -203,15 +206,15 @@ export async function waitForCheck({
  * @returns {Promise<{ updated: string[], clean: string[], dryRun: boolean }>} the outcome
  */
 export async function rollout({ storageDir, run, log = () => {}, sleep, quickSleep = sleep, repos = WAVE, dryRun = false }) {
-	const status = must(run("git", ["status", "--porcelain", "--", ...SHARED_FILES], storageDir), "git status");
+	const status = must(await run("git", ["status", "--porcelain", "--", ...SHARED_FILES], storageDir), "git status");
 	if (status.stdout.trim() !== "") {
 		throw new Error("the shared files have uncommitted changes here; commit and push them before a wave");
 	}
-	must(run("git", ["fetch", "origin"], storageDir), "git fetch");
+	must(await run("git", ["fetch", "origin"], storageDir), "git fetch");
 	// The canonical commit the wave copies from; it moves if a newer push lands
 	// while the wave is running.
-	let commit = must(run("git", ["rev-parse", "HEAD"], storageDir), "git rev-parse HEAD").stdout.trim();
-	const upstream = must(run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
+	let commit = must(await run("git", ["rev-parse", "HEAD"], storageDir), "git rev-parse HEAD").stdout.trim();
+	const upstream = must(await run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
 	if (commit !== upstream) {
 		throw new Error(`HEAD ${commit.slice(0, 7)} is not origin/main ${upstream.slice(0, 7)}; push the canonical change first`);
 	}
@@ -227,7 +230,7 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, quickSle
 		const message = `chore(scripts): sync the shared scripts from buzzcasting-storage@${from.slice(0, 7)}`;
 		const dir = path.resolve(storageDir, repo.dir);
 		const syncArgs = dryRun ? [path.join(storageDir, "scripts/check-pnpm-pin.mjs"), "--copies", dir] : [path.join(storageDir, "scripts/check-pnpm-pin.mjs"), "--sync", dir];
-		const synced = run(process.execPath, syncArgs, storageDir);
+		const synced = await run(process.execPath, syncArgs, storageDir);
 		// 0 is "already canonical", 1 is "wrote files" for --sync and "differs" for
 		// --copies; 2 means the check could not read the canonical files at all.
 		if (synced.status === EXIT_UNUSABLE) {
@@ -249,22 +252,22 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, quickSle
 			// backup shares buzzcasting-app's remote, so it takes the pushed commit
 			// rather than making one of its own; committing first would only be
 			// thrown away by the reset.
-			must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
-			must(run("git", ["reset", "--hard", "origin/main"], dir), `${repo.name}: adopt origin/main`);
+			must(await run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
+			must(await run("git", ["reset", "--hard", "origin/main"], dir), `${repo.name}: adopt origin/main`);
 			log(`${repo.name}: adopted origin/main`);
 			return { written: true };
 		}
 
-		must(run("git", ["add", "-A", "--", ...SHARED_FILES], dir), `${repo.name}: git add`);
-		const staged = run("git", ["diff", "--cached", "--quiet"], dir);
+		must(await run("git", ["add", "-A", "--", ...SHARED_FILES], dir), `${repo.name}: git add`);
+		const staged = await run("git", ["diff", "--cached", "--quiet"], dir);
 		if (staged.status === 0) {
 			log(`${repo.name}: nothing staged after the sync`);
 			return { written: false };
 		}
-		must(run("git", ["commit", "-m", message], dir), `${repo.name}: git commit`);
+		must(await run("git", ["commit", "-m", message], dir), `${repo.name}: git commit`);
 
 		if (repo.push === "main") {
-			must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
+			must(await run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
 			log(`${repo.name}: pushed`);
 			return { written: true };
 		}
@@ -273,20 +276,20 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, quickSle
 		// Pushing it is local work; the wait for the check and the merge that
 		// follows are returned as `finish`, so the caller can push the other
 		// checkouts while GitHub runs the check.
-		const pushed = must(run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
+		const pushed = must(await run("git", ["rev-parse", "HEAD"], dir), `${repo.name}: git rev-parse HEAD`).stdout.trim();
 		// Replace any branch an interrupted wave left behind instead of letting a
 		// non-fast-forward rejection block this one; the branch is disposable and
 		// only exists to carry the commit through the check.
-		must(run("git", ["push", "--force", "origin", `HEAD:refs/heads/${BRANCH}`], dir), `${repo.name}: push scratch branch`);
+		must(await run("git", ["push", "--force", "origin", `HEAD:refs/heads/${BRANCH}`], dir), `${repo.name}: push scratch branch`);
 		log(`${repo.name}: scratch branch pushed; its required check runs while the other checkouts are pushed`);
 		return {
 			written: true,
 			finish: async () => {
 				await waitForCheck({ run, dir, head: pushed, log, sleep: quickSleep });
-				must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
-				must(run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
-				must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
-				run("git", ["push", "origin", "--delete", BRANCH], dir);
+				must(await run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
+				must(await run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
+				must(await run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
+				await run("git", ["push", "origin", "--delete", BRANCH], dir);
 				log(`${repo.name}: pushed`);
 			},
 		};
@@ -345,8 +348,8 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, quickSle
 	const RESYNC_PASSES = 2;
 	if (!dryRun && updated.length > 0) {
 		for (let pass = 0; pass < RESYNC_PASSES; pass += 1) {
-			must(run("git", ["fetch", "origin"], storageDir), "git fetch");
-			const moved = must(run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
+			must(await run("git", ["fetch", "origin"], storageDir), "git fetch");
+			const moved = must(await run("git", ["rev-parse", "origin/main"], storageDir), "git rev-parse origin/main").stdout.trim();
 			if (moved === commit) {
 				break;
 			}
@@ -380,11 +383,43 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, quickSle
 	return { updated, clean, dryRun };
 }
 
+// Spawn each command and hand back a promise for its exit, so the callers that
+// run together (the plain checkouts in `pushRepos`) overlap in separate
+// processes instead of queueing behind one blocked call. stdin is closed, as a
+// spawnSync call left it, so a child that tries to prompt fails instead of
+// hanging with its input pipe open.
 function defaultRun() {
-	return (command, args, cwd) => {
-		const result = spawnSync(command, args, { cwd, encoding: "utf8", env: process.env });
-		return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-	};
+	return (command, args, cwd) =>
+		new Promise((resolve) => {
+			const child = spawn(command, args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+			let stdout = "";
+			let stderr = "";
+			let settled = false;
+			const settle = (status) => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				resolve({ status, stdout, stderr });
+			};
+			// stdout and stderr are utf8 because they are read as text, as spawnSync's
+			// `encoding` did.
+			child.stdout.setEncoding("utf8");
+			child.stderr.setEncoding("utf8");
+			child.stdout.on("data", (chunk) => {
+				stdout += chunk;
+			});
+			child.stderr.on("data", (chunk) => {
+				stderr += chunk;
+			});
+			// A missing binary (gh not on PATH) arrives as `error`, never as an exit
+			// code; a null status makes `must` report it like any other failure.
+			child.on("error", (error) => {
+				stderr += error.message;
+				settle(null);
+			});
+			child.on("close", (status) => settle(status));
+		});
 }
 
 async function main() {

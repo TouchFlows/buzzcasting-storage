@@ -38,18 +38,23 @@ function ok(stdout = ""): Result {
 
 /**
  * A runner that answers from a script of results, and records every call so the
- * test can assert the order of the wave.
+ * test can assert the order of the wave. It is asynchronous, as the real runner
+ * is: `delayMs` holds a call in flight long enough for another checkout's
+ * command to start beside it, and `peak()` reports the most calls that were ever
+ * in flight at once.
  */
-function runner(options: { syncStatus?: Record<string, number | number[]>; checks?: GhResponse[]; drift?: GhResponse[]; storageDirty?: string; main?: string | string[] } = {}) {
-	const { syncStatus = {}, checks = [{ conclusion: "success" }], drift = [{ conclusion: "success" }], storageDirty = "", main = "aaaaaaa1" } = options;
+function runner(options: { syncStatus?: Record<string, number | number[]>; checks?: GhResponse[]; drift?: GhResponse[]; storageDirty?: string; main?: string | string[]; delayMs?: number } = {}) {
+	const { syncStatus = {}, checks = [{ conclusion: "success" }], drift = [{ conclusion: "success" }], storageDirty = "", main = "aaaaaaa1", delayMs = 0 } = options;
 	const calls: Call[] = [];
+	let inFlight = 0;
+	let peak = 0;
 	const checkResults = [...checks];
 	const driftResults = [...drift];
 	// Successive answers for `rev-parse origin/main`: the check at the start of the
 	// wave, then the one after its pushes. The last value sticks.
 	const mains = Array.isArray(main) ? [...main] : [main];
 	const syncs = new Map(Object.entries(syncStatus));
-	const run = (command: string, args: string[], cwd: string): Result => {
+	const answer = (command: string, args: string[], cwd: string): Result => {
 		calls.push({ command, args, cwd });
 		if (command === "git" && args[0] === "status") {
 			return ok(storageDirty);
@@ -74,7 +79,20 @@ function runner(options: { syncStatus?: Record<string, number | number[]>; check
 		}
 		return ok();
 	};
-	return { run, calls };
+	const run = async (command: string, args: string[], cwd: string): Promise<Result> => {
+		inFlight += 1;
+		peak = Math.max(peak, inFlight);
+		try {
+			const result = answer(command, args, cwd);
+			if (delayMs > 0) {
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+			}
+			return result;
+		} finally {
+			inFlight -= 1;
+		}
+	};
+	return { run, calls, peak: () => peak };
 }
 
 describe("rollout", () => {
@@ -201,6 +219,18 @@ describe("rollout", () => {
 
 		await expect(rollout({ storageDir: STORAGE, run, repos: REPOS })).rejects.toThrow(/uncommitted changes/);
 		expect(calls.some((call) => call.command === process.execPath)).toBe(false);
+	});
+
+	it("keeps two checkouts' commands in flight at once", async () => {
+		// The plain checkouts start together, so their pushes only overlap if the
+		// runner is awaited rather than blocked on: a synchronous runner starts them
+		// together but still runs one subprocess at a time, and the commits landed
+		// seconds apart. axa (main) and utils (scratch) are both plain here.
+		const { run, peak } = runner({ delayMs: 10 });
+
+		await rollout({ storageDir: STORAGE, run, repos: REPOS, sleep: async () => {} });
+
+		expect(peak()).toBeGreaterThan(1);
 	});
 
 	it("starts the checkouts that do not follow another remote before a follower", async () => {
