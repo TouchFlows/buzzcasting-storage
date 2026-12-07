@@ -176,33 +176,35 @@ describe("rollout", () => {
 		expect(DRIFT_WAIT_MS).toBeLessThan(minutes * 60_000);
 	});
 
-	it("polls the drift run on the same five-second interval as the scan", async () => {
-		// The drift run goes green seconds after the last sibling lands, but the
-		// wave looked at it only every fifteen seconds and so could sit on a
-		// finished run for another fifteen. Both waits poll at five now, which is
-		// the same eleven-minute drift ceiling expressed in three times the polls.
+	it("backs the drift wait off after its first three five-second polls", async () => {
+		// A healthy drift run goes green seconds after the last sibling lands, so the
+		// first looks stay at the scan's five seconds and a run that finished just
+		// after the last push is caught at once. A stuck run then backs off on the
+		// drift check's own schedule instead of spending 132 lookups on the same
+		// eleven minutes of waiting.
+		const { run, calls } = runner({ drift: [{ conclusion: "pending" }] });
+		const delays: number[] = [];
+
+		await expect(
+			rollout({
+				storageDir: STORAGE,
+				run,
+				repos: REPOS,
+				sleep: async (delay: number) => {
+					delays.push(delay);
+				},
+			}),
+		).rejects.toThrow(/did not finish/);
+
+		const driftPolls = calls.filter((call) => call.command === "gh" && call.args.includes("Copies drift")).length;
 		expect(POLL_MS).toBe(5_000);
-		expect(DRIFT_WAIT_MS).toBe(11 * 60_000);
-		expect(DRIFT_WAIT_MS / POLL_MS).toBe(132);
-
-		// One pending answer each from the scan and the drift run: the wave sleeps
-		// once per wait, and there is no second, longer interval beside that one.
-		const { run } = runner({
-			checks: [{ conclusion: "pending" }, { conclusion: "success" }],
-			drift: [{ conclusion: "pending" }, { conclusion: "success" }],
-		});
-		let sleeps = 0;
-
-		await rollout({
-			storageDir: STORAGE,
-			run,
-			repos: REPOS,
-			sleep: async () => {
-				sleeps += 1;
-			},
-		});
-
-		expect(sleeps).toBe(2);
+		expect(delays.slice(0, 4)).toEqual([POLL_MS, POLL_MS, POLL_MS, 10_000]);
+		expect(delays.at(-1)).toBe(30_000);
+		// A fifth of the lookups the flat interval made, and the waits still add up to
+		// the ceiling the wave reports.
+		expect(driftPolls).toBeGreaterThan(20);
+		expect(driftPolls).toBeLessThan(30);
+		expect(delays.reduce((sum, ms) => sum + ms, 0)).toBe(DRIFT_WAIT_MS);
 	});
 
 	it("does nothing when every checkout is canonical", async () => {

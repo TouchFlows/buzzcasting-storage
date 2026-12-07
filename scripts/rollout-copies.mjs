@@ -18,8 +18,8 @@
  * checkouts are pushed while that scan runs, and its merge and main push are
  * finished afterwards: the scan overlaps the rest of the wave instead of making
  * it queue behind a status check nothing else depends on. The scan takes about
- * ten seconds, so that wait polls every five seconds rather than sitting on the
- * answer for the drift run's fifteen.
+ * ten seconds, so that wait polls every five seconds rather than waiting as
+ * long as the drift wait does.
  *
  * Usage:
  *   node scripts/rollout-copies.mjs             sync, commit and push every repo
@@ -48,6 +48,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { pollDelayMs } from "./check-copies-in-sync.mjs";
 import { SHARED_FILES } from "./check-pnpm-pin.mjs";
 
 const EXIT_OK = 0;
@@ -87,14 +88,18 @@ export const POLL_MS = 5_000;
 const DRIFT_WORKFLOW = "Copies drift";
 const DRIFT_BRANCH = "main";
 // The drift job's own `timeout-minutes: 12` is the outer bound, and its check
-// gives up after `--wait 600`. 132 polls of 5s is the same 11 minutes the
-// fifteen-second interval gave: inside both, so a run still in progress at this
-// ceiling is one GitHub is about to kill rather than one worth waiting for, and
-// the wave says so instead of outliving it.
-const DRIFT_ATTEMPTS = 132;
+// gives up after `--wait 600`. A healthy run goes green seconds after the last
+// sibling lands, and a stuck one only needs to be noticed, so the wait starts at
+// the scan's five seconds and then backs off on the drift check's own schedule
+// (5s three times, then 10s, 20s and a 30s ceiling): 27 looks is about the eleven
+// minutes of waiting the flat interval gave, in a fifth of the `gh run list`
+// calls. Inside both bounds, so a run still in progress at this ceiling is one
+// GitHub is about to kill rather than one worth waiting for, and the wave says so
+// instead of outliving it.
+const DRIFT_ATTEMPTS = 27;
 
-/** How long the wave waits for this repo's drift run, in milliseconds. */
-export const DRIFT_WAIT_MS = DRIFT_ATTEMPTS * POLL_MS;
+/** How long the wave waits for this repo's drift run, in milliseconds: the backoff schedule's own sum. */
+export const DRIFT_WAIT_MS = Array.from({ length: DRIFT_ATTEMPTS }, (_, poll) => pollDelayMs(poll)).reduce((sum, delay) => sum + delay, 0);
 
 /**
  * Run one command and fail the wave when it does.
@@ -119,7 +124,8 @@ function must(result, what) {
  * @param {string} options.dir the repo checkout
  * @param {string} options.head the commit the run has to belong to
  * @param {(message: string) => void} options.log
- * @param {() => Promise<void>} options.sleep
+ * @param {(delay: number) => Promise<void>} options.sleep waits this many milliseconds; the caller owns the timer
+ * @param {(poll: number) => number} [options.delayFor] the wait before the next poll, by poll index; defaults to the flat interval
  * @param {string} [options.workflow] the workflow whose run is awaited
  * @param {string} [options.branch] the branch that run belongs to
  * @param {number} [options.attempts] how many polls before giving up
@@ -134,6 +140,7 @@ export async function waitForCheck({
 	head,
 	log,
 	sleep,
+	delayFor = () => POLL_MS,
 	workflow = REQUIRED_CHECK,
 	branch = BRANCH,
 	attempts = POLL_ATTEMPTS,
@@ -157,7 +164,7 @@ export async function waitForCheck({
 		const index = runs.findIndex((candidate) => candidate?.headSha === watched);
 		if (index === -1) {
 			log(`  waiting for a run of ${watched.slice(0, 7)} for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
-			await sleep();
+			await sleep(delayFor(attempt - 1));
 			continue;
 		}
 		seen = true;
@@ -175,13 +182,13 @@ export async function waitForCheck({
 				const newer = runs[0]?.headSha;
 				log(`  ${workflow} for ${watched.slice(0, 7)} was cancelled by a newer run for ${String(newer).slice(0, 7)}; following it`);
 				watched = newer;
-				await sleep();
+				await sleep(delayFor(attempt - 1));
 				continue;
 			}
 			throw new Error(`${workflow} on ${branch} finished ${latest.conclusion}`);
 		}
 		log(`  waiting for ${workflow} on ${branch} (attempt ${attempt}/${attempts})`);
-		await sleep();
+		await sleep(delayFor(attempt - 1));
 	}
 	if (optional && !seen) {
 		// A wave that changed no shared file triggers no drift run at all.
@@ -200,7 +207,7 @@ export async function waitForCheck({
  * @param {string} options.storageDir the buzzcasting-storage checkout
  * @param {(command: string, args: string[], cwd: string) => Promise<{ status: number | null, stdout: string, stderr: string }>} options.run
  * @param {(message: string) => void} [options.log]
- * @param {() => Promise<void>} [options.sleep]
+ * @param {(delay: number) => Promise<void>} [options.sleep] waits this many milliseconds; the caller owns the timer
  * @param {typeof WAVE} [options.repos]
  * @param {boolean} [options.dryRun] report the drift instead of repairing it
  * @returns {Promise<{ updated: string[], clean: string[], dryRun: boolean }>} the outcome
@@ -374,6 +381,7 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 			workflow: DRIFT_WORKFLOW,
 			branch: DRIFT_BRANCH,
 			attempts: DRIFT_ATTEMPTS,
+			delayFor: pollDelayMs,
 			limit: 5,
 			optional: true,
 			allowSuperseded: true,
@@ -430,7 +438,7 @@ async function main() {
 			storageDir,
 			run: defaultRun(),
 			log: (message) => console.log(`rollout-copies: ${message}`),
-			sleep: () => new Promise((resolve) => setTimeout(resolve, POLL_MS)),
+			sleep: (delay = POLL_MS) => new Promise((resolve) => setTimeout(resolve, delay)),
 			dryRun,
 		});
 		if (preview) {
