@@ -176,6 +176,18 @@ describe("rollout", () => {
 		expect(DRIFT_WAIT_MS).toBeLessThan(minutes * 60_000);
 	});
 
+	it("caps the scan job above the wave's wait instead of GitHub's six-hour default", async () => {
+		// A hung scan used to hold a runner for the default six hours. The cap has
+		// to stay above the wave's own wait, or the wave would be watching a run
+		// GitHub had already killed.
+		const workflow = readFileSync(path.join(__dirname, "..", ".github/workflows/secret-scan.yml"), "utf8");
+		const minutes = Number(/timeout-minutes:\s*(\d+)/.exec(workflow)?.[1]);
+
+		expect(minutes).toBeGreaterThan(0);
+		expect(minutes).toBeLessThan(360);
+		expect(SCAN_WAIT_MS).toBeLessThan(minutes * 60_000);
+	});
+
 	it("backs the drift wait off after its first three five-second polls", async () => {
 		// A healthy drift run goes green seconds after the last sibling lands, so the
 		// first looks stay at the scan's five seconds and a run that finished just
