@@ -158,6 +158,34 @@ describe("rollout", () => {
 		expect(DRIFT_WAIT_MS).toBeLessThan(minutes * 60_000);
 	});
 
+	it("polls the scratch branch's scan sooner than the drift run", async () => {
+		// The scan finishes in about ten seconds, so the wave's fifteen-second
+		// interval made the gate cost up to twenty-five. The scan is checked every
+		// five seconds; the drift wait keeps the interval it shares with the
+		// workflow's --wait 600.
+		const { run } = runner({
+			checks: [{ conclusion: "pending" }, { conclusion: "success" }],
+			drift: [{ conclusion: "pending" }, { conclusion: "success" }],
+		});
+		let scanSleeps = 0;
+		let driftSleeps = 0;
+
+		await rollout({
+			storageDir: STORAGE,
+			run,
+			repos: REPOS,
+			sleep: async () => {
+				driftSleeps += 1;
+			},
+			quickSleep: async () => {
+				scanSleeps += 1;
+			},
+		});
+
+		expect(scanSleeps).toBe(1);
+		expect(driftSleeps).toBe(1);
+	});
+
 	it("does nothing when every checkout is canonical", async () => {
 		const syncStatus = Object.fromEntries(REPOS.map((repo) => [repo.name, 0]));
 		const { run, calls } = runner({ syncStatus });

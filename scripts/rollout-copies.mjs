@@ -14,7 +14,9 @@
  * Only utils has to wait on GitHub, so its scratch push goes first, the other
  * checkouts are pushed while that scan runs, and its merge and main push are
  * finished afterwards: the scan overlaps the rest of the wave instead of making
- * it queue behind a status check nothing else depends on.
+ * it queue behind a status check nothing else depends on. The scan takes about
+ * ten seconds, so that wait polls every five seconds rather than sitting on the
+ * answer for the drift run's fifteen.
  *
  * Usage:
  *   node scripts/rollout-copies.mjs             sync, commit and push every repo
@@ -67,6 +69,12 @@ const REQUIRED_CHECK = "Secret scan";
 const BRANCH = "ci/copies-wave";
 const POLL_ATTEMPTS = 40;
 const POLL_MS = 15_000;
+// The scan on utils' scratch branch finishes in about ten seconds; polling it
+// every fifteen made the gate cost up to another fifteen on top. Forty attempts
+// of five seconds keeps the ceiling at roughly three minutes, still far above a
+// healthy scan, while the drift wait keeps the longer interval it shares with
+// the workflow's --wait 600.
+const SCAN_POLL_MS = 5_000;
 
 // The other half of a wave: the drift check on this repo's main watches the
 // canonical commit and goes green once the siblings have caught up. It can be
@@ -189,11 +197,12 @@ export async function waitForCheck({
  * @param {(command: string, args: string[], cwd: string) => { status: number | null, stdout: string, stderr: string }} options.run
  * @param {(message: string) => void} [options.log]
  * @param {() => Promise<void>} [options.sleep]
+ * @param {() => Promise<void>} [options.quickSleep] the interval for the scratch branch's scan wait; defaults to `sleep`
  * @param {typeof WAVE} [options.repos]
  * @param {boolean} [options.dryRun] report the drift instead of repairing it
  * @returns {Promise<{ updated: string[], clean: string[], dryRun: boolean }>} the outcome
  */
-export async function rollout({ storageDir, run, log = () => {}, sleep, repos = WAVE, dryRun = false }) {
+export async function rollout({ storageDir, run, log = () => {}, sleep, quickSleep = sleep, repos = WAVE, dryRun = false }) {
 	const status = must(run("git", ["status", "--porcelain", "--", ...SHARED_FILES], storageDir), "git status");
 	if (status.stdout.trim() !== "") {
 		throw new Error("the shared files have uncommitted changes here; commit and push them before a wave");
@@ -273,7 +282,7 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, repos = 
 		return {
 			written: true,
 			finish: async () => {
-				await waitForCheck({ run, dir, head: pushed, log, sleep });
+				await waitForCheck({ run, dir, head: pushed, log, sleep: quickSleep });
 				must(run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
 				must(run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
 				must(run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
@@ -387,6 +396,7 @@ async function main() {
 			run: defaultRun(),
 			log: (message) => console.log(`rollout-copies: ${message}`),
 			sleep: () => new Promise((resolve) => setTimeout(resolve, POLL_MS)),
+			quickSleep: () => new Promise((resolve) => setTimeout(resolve, SCAN_POLL_MS)),
 			dryRun,
 		});
 		if (preview) {
