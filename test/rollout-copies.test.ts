@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { DRIFT_WAIT_MS, rollout, waitForCheck } from "../scripts/rollout-copies.mjs";
+import { DRIFT_WAIT_MS, POLL_MS, rollout, waitForCheck } from "../scripts/rollout-copies.mjs";
 
 interface Result { status: number | null; stdout: string; stderr: string }
 interface Call { command: string; args: string[]; cwd: string }
@@ -176,32 +176,33 @@ describe("rollout", () => {
 		expect(DRIFT_WAIT_MS).toBeLessThan(minutes * 60_000);
 	});
 
-	it("polls the scratch branch's scan sooner than the drift run", async () => {
-		// The scan finishes in about ten seconds, so the wave's fifteen-second
-		// interval made the gate cost up to twenty-five. The scan is checked every
-		// five seconds; the drift wait keeps the interval it shares with the
-		// workflow's --wait 600.
+	it("polls the drift run on the same five-second interval as the scan", async () => {
+		// The drift run goes green seconds after the last sibling lands, but the
+		// wave looked at it only every fifteen seconds and so could sit on a
+		// finished run for another fifteen. Both waits poll at five now, which is
+		// the same eleven-minute drift ceiling expressed in three times the polls.
+		expect(POLL_MS).toBe(5_000);
+		expect(DRIFT_WAIT_MS).toBe(11 * 60_000);
+		expect(DRIFT_WAIT_MS / POLL_MS).toBe(132);
+
+		// One pending answer each from the scan and the drift run: the wave sleeps
+		// once per wait, and there is no second, longer interval beside that one.
 		const { run } = runner({
 			checks: [{ conclusion: "pending" }, { conclusion: "success" }],
 			drift: [{ conclusion: "pending" }, { conclusion: "success" }],
 		});
-		let scanSleeps = 0;
-		let driftSleeps = 0;
+		let sleeps = 0;
 
 		await rollout({
 			storageDir: STORAGE,
 			run,
 			repos: REPOS,
 			sleep: async () => {
-				driftSleeps += 1;
-			},
-			quickSleep: async () => {
-				scanSleeps += 1;
+				sleeps += 1;
 			},
 		});
 
-		expect(scanSleeps).toBe(1);
-		expect(driftSleeps).toBe(1);
+		expect(sleeps).toBe(2);
 	});
 
 	it("does nothing when every checkout is canonical", async () => {

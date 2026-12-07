@@ -71,13 +71,13 @@ export const WAVE = [
 const REQUIRED_CHECK = "Secret scan";
 const BRANCH = "ci/copies-wave";
 const POLL_ATTEMPTS = 40;
-const POLL_MS = 15_000;
-// The scan on utils' scratch branch finishes in about ten seconds; polling it
-// every fifteen made the gate cost up to another fifteen on top. Forty attempts
-// of five seconds keeps the ceiling at roughly three minutes, still far above a
-// healthy scan, while the drift wait keeps the longer interval it shares with
-// the workflow's --wait 600.
-const SCAN_POLL_MS = 5_000;
+// Both of a wave's waits poll every five seconds. The scan on utils' scratch
+// branch finishes about ten seconds after its push, and the drift run goes green
+// seconds after the last sibling lands, so a fifteen-second interval sat on
+// either of them for up to fifteen seconds more. Forty attempts keeps the scan's
+// ceiling at roughly three minutes, still far above a healthy scan.
+/** The interval both waits poll at, in milliseconds. */
+export const POLL_MS = 5_000;
 
 // The other half of a wave: the drift check on this repo's main watches the
 // canonical commit and goes green once the siblings have caught up. It can be
@@ -87,10 +87,11 @@ const SCAN_POLL_MS = 5_000;
 const DRIFT_WORKFLOW = "Copies drift";
 const DRIFT_BRANCH = "main";
 // The drift job's own `timeout-minutes: 12` is the outer bound, and its check
-// gives up after `--wait 600`. 44 polls of 15s is 11 minutes: inside both, so a
-// run still in progress at this ceiling is one GitHub is about to kill rather
-// than one worth waiting for, and the wave says so instead of outliving it.
-const DRIFT_ATTEMPTS = 44;
+// gives up after `--wait 600`. 132 polls of 5s is the same 11 minutes the
+// fifteen-second interval gave: inside both, so a run still in progress at this
+// ceiling is one GitHub is about to kill rather than one worth waiting for, and
+// the wave says so instead of outliving it.
+const DRIFT_ATTEMPTS = 132;
 
 /** How long the wave waits for this repo's drift run, in milliseconds. */
 export const DRIFT_WAIT_MS = DRIFT_ATTEMPTS * POLL_MS;
@@ -200,12 +201,11 @@ export async function waitForCheck({
  * @param {(command: string, args: string[], cwd: string) => Promise<{ status: number | null, stdout: string, stderr: string }>} options.run
  * @param {(message: string) => void} [options.log]
  * @param {() => Promise<void>} [options.sleep]
- * @param {() => Promise<void>} [options.quickSleep] the interval for the scratch branch's scan wait; defaults to `sleep`
  * @param {typeof WAVE} [options.repos]
  * @param {boolean} [options.dryRun] report the drift instead of repairing it
  * @returns {Promise<{ updated: string[], clean: string[], dryRun: boolean }>} the outcome
  */
-export async function rollout({ storageDir, run, log = () => {}, sleep, quickSleep = sleep, repos = WAVE, dryRun = false }) {
+export async function rollout({ storageDir, run, log = () => {}, sleep, repos = WAVE, dryRun = false }) {
 	const status = must(await run("git", ["status", "--porcelain", "--", ...SHARED_FILES], storageDir), "git status");
 	if (status.stdout.trim() !== "") {
 		throw new Error("the shared files have uncommitted changes here; commit and push them before a wave");
@@ -285,7 +285,7 @@ export async function rollout({ storageDir, run, log = () => {}, sleep, quickSle
 		return {
 			written: true,
 			finish: async () => {
-				await waitForCheck({ run, dir, head: pushed, log, sleep: quickSleep });
+				await waitForCheck({ run, dir, head: pushed, log, sleep });
 				must(await run("git", ["fetch", "origin"], dir), `${repo.name}: git fetch`);
 				must(await run("git", ["merge", "--ff-only", `origin/${BRANCH}`], dir), `${repo.name}: fast-forward main`);
 				must(await run("git", ["push", "origin", "main"], dir), `${repo.name}: git push main`);
@@ -431,7 +431,6 @@ async function main() {
 			run: defaultRun(),
 			log: (message) => console.log(`rollout-copies: ${message}`),
 			sleep: () => new Promise((resolve) => setTimeout(resolve, POLL_MS)),
-			quickSleep: () => new Promise((resolve) => setTimeout(resolve, SCAN_POLL_MS)),
 			dryRun,
 		});
 		if (preview) {
