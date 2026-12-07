@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { DRIFT_WAIT_MS, POLL_MS, rollout, waitForCheck } from "../scripts/rollout-copies.mjs";
+import { DRIFT_WAIT_MS, POLL_MS, rollout, SCAN_WAIT_MS, waitForCheck } from "../scripts/rollout-copies.mjs";
 
 interface Result { status: number | null; stdout: string; stderr: string }
 interface Call { command: string; args: string[]; cwd: string }
@@ -205,6 +205,35 @@ describe("rollout", () => {
 		expect(driftPolls).toBeGreaterThan(20);
 		expect(driftPolls).toBeLessThan(30);
 		expect(delays.reduce((sum, ms) => sum + ms, 0)).toBe(DRIFT_WAIT_MS);
+	});
+
+	it("backs the scratch-scan wait off the same way, staying inside its old ceiling", async () => {
+		// A healthy scan goes green about ten seconds after the push, so its first
+		// looks stay at five seconds; one that stops moving then backs off on the
+		// drift wait's schedule. Twelve looks cover the 195s the forty flat polls
+		// (200s) gave, in a third of the `gh run list` calls.
+		const { run, calls } = runner({ checks: [{ conclusion: "pending" }] });
+		const delays: number[] = [];
+
+		await expect(
+			rollout({
+				storageDir: STORAGE,
+				run,
+				repos: REPOS,
+				sleep: async (delay: number) => {
+					delays.push(delay);
+				},
+			}),
+		).rejects.toThrow(/Secret scan did not finish/);
+
+		const polls = calls.filter((call) => call.command === "gh" && call.args.includes("Secret scan")).length;
+		expect(delays.slice(0, 4)).toEqual([POLL_MS, POLL_MS, POLL_MS, 10_000]);
+		expect(delays.at(-1)).toBe(30_000);
+		expect(polls).toBe(12);
+		expect(delays.reduce((sum, ms) => sum + ms, 0)).toBe(SCAN_WAIT_MS);
+		// The ceiling the flat forty polls gave: no longer, and not much shorter.
+		expect(SCAN_WAIT_MS).toBeLessThanOrEqual(40 * POLL_MS);
+		expect(SCAN_WAIT_MS).toBeGreaterThan(40 * POLL_MS - 30_000);
 	});
 
 	it("does nothing when every checkout is canonical", async () => {
@@ -440,6 +469,32 @@ describe("waitForCheck", () => {
 		await expect(
 			waitForCheck({ run, dir: dirOf(UTILS), head: "aaaaaaa1", log: () => {}, sleep: async () => {}, limit: 2, allowSuperseded: true }),
 		).rejects.toThrow(/finished cancelled/);
+	});
+
+	it("uses the scan's own budget and backoff when the caller names neither", async () => {
+		// The defaults are the scratch scan's wait, so a caller that omits both
+		// knobs gets the ceiling a healthy scan needs rather than a shorter one
+		// nobody chose.
+		const { run, calls } = runner({ checks: [{ conclusion: "pending" }] });
+		const delays: number[] = [];
+
+		await expect(
+			waitForCheck({
+				run,
+				dir: dirOf(UTILS),
+				head: "aaaaaaa1",
+				log: () => {},
+				sleep: async (delay: number) => {
+					delays.push(delay);
+				},
+			}),
+		).rejects.toThrow(/did not finish/);
+
+		const polls = calls.filter((call) => call.command === "gh" && call.args.includes("Secret scan")).length;
+		expect(polls).toBe(12);
+		expect(delays[0]).toBe(POLL_MS);
+		expect(delays.at(-1)).toBe(30_000);
+		expect(delays.reduce((sum, ms) => sum + ms, 0)).toBe(SCAN_WAIT_MS);
 	});
 
 	it("gives up after the last attempt", async () => {

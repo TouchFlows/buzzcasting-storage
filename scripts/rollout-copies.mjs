@@ -17,9 +17,10 @@
  * Only utils has to wait on GitHub, so its scratch push goes first, the other
  * checkouts are pushed while that scan runs, and its merge and main push are
  * finished afterwards: the scan overlaps the rest of the wave instead of making
- * it queue behind a status check nothing else depends on. The scan takes about
- * ten seconds, so that wait polls every five seconds rather than waiting as
- * long as the drift wait does.
+ * it queue behind a status check nothing else depends on. Both waits start on
+ * five seconds, which catches a scan that takes the usual ten at once, and back
+ * off from there, so neither spends a lookup every five seconds on a run that
+ * has stopped moving.
  *
  * Usage:
  *   node scripts/rollout-copies.mjs             sync, commit and push every repo
@@ -71,14 +72,25 @@ export const WAVE = [
 // scratch branch and the wait.
 const REQUIRED_CHECK = "Secret scan";
 const BRANCH = "ci/copies-wave";
-const POLL_ATTEMPTS = 40;
-// Both of a wave's waits poll every five seconds. The scan on utils' scratch
-// branch finishes about ten seconds after its push, and the drift run goes green
-// seconds after the last sibling lands, so a fifteen-second interval sat on
-// either of them for up to fifteen seconds more. Forty attempts keeps the scan's
-// ceiling at roughly three minutes, still far above a healthy scan.
-/** The interval both waits poll at, in milliseconds. */
+/** The interval a wave's waits poll at first, in milliseconds. */
 export const POLL_MS = 5_000;
+
+/**
+ * A wait's ceiling, in milliseconds: the backoff schedule's own sum.
+ *
+ * @param {number} attempts how many polls the wait allows
+ * @returns {number} the total time those polls cover
+ */
+const scheduleSum = (attempts) => Array.from({ length: attempts }, (_, poll) => pollDelayMs(poll)).reduce((sum, delay) => sum + delay, 0);
+
+// The scan on utils' scratch branch is the wave's critical path, and it
+// normally finishes about ten seconds after its push, so its first three looks
+// stay at five seconds. The old wait was forty flat polls, 200s; twelve looks on
+// the backoff schedule cover 195s of that, still far above a healthy scan.
+const SCAN_ATTEMPTS = 12;
+
+/** How long the wave waits for utils' scratch-branch scan, in milliseconds: the backoff schedule's own sum. */
+export const SCAN_WAIT_MS = scheduleSum(SCAN_ATTEMPTS);
 
 // The other half of a wave: the drift check on this repo's main watches the
 // canonical commit and goes green once the siblings have caught up. It can be
@@ -99,7 +111,7 @@ const DRIFT_BRANCH = "main";
 const DRIFT_ATTEMPTS = 27;
 
 /** How long the wave waits for this repo's drift run, in milliseconds: the backoff schedule's own sum. */
-export const DRIFT_WAIT_MS = Array.from({ length: DRIFT_ATTEMPTS }, (_, poll) => pollDelayMs(poll)).reduce((sum, delay) => sum + delay, 0);
+export const DRIFT_WAIT_MS = scheduleSum(DRIFT_ATTEMPTS);
 
 /**
  * Run one command and fail the wave when it does.
@@ -125,10 +137,10 @@ function must(result, what) {
  * @param {string} options.head the commit the run has to belong to
  * @param {(message: string) => void} options.log
  * @param {(delay: number) => Promise<void>} options.sleep waits this many milliseconds; the caller owns the timer
- * @param {(poll: number) => number} [options.delayFor] the wait before the next poll, by poll index; defaults to the flat interval
+ * @param {(poll: number) => number} [options.delayFor] the wait before the next poll, by poll index; defaults to the scan's backoff
  * @param {string} [options.workflow] the workflow whose run is awaited
  * @param {string} [options.branch] the branch that run belongs to
- * @param {number} [options.attempts] how many polls before giving up
+ * @param {number} [options.attempts] how many polls before giving up; defaults to the scan's budget
  * @param {number} [options.limit] how many runs to look at, newest first
  * @param {boolean} [options.optional] a commit with no run returns instead of failing
  * @param {boolean} [options.allowSuperseded] a cancelled run is followed when a newer one exists
@@ -140,10 +152,10 @@ export async function waitForCheck({
 	head,
 	log,
 	sleep,
-	delayFor = () => POLL_MS,
+	delayFor = pollDelayMs,
 	workflow = REQUIRED_CHECK,
 	branch = BRANCH,
-	attempts = POLL_ATTEMPTS,
+	attempts = SCAN_ATTEMPTS,
 	limit = 1,
 	optional = false,
 	allowSuperseded = false,
