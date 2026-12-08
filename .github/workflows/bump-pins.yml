@@ -1,0 +1,63 @@
+name: Bump guard pins
+
+# A caller runs the shared scan, the guard and the watchdog at one commit, and
+# `scripts/check-guard-pin.sh` fails it when that commit is not the newest
+# release. Bumping twelve repositories by hand left the fleet a release behind
+# (v4.2.3 while v4.2.4 was tagged), so the tag that publishes the package now
+# moves the pins in one run. A caller already at the commit is left alone.
+#
+# Needs a fine-grained token with contents: write on every caller repository, in
+# the PIN_TOKEN secret. Without it the job fails before touching anything.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 40-character commit to pin every caller to (a release tag's commit).
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-guard-pins
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: bump guard pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # A prerelease tag is ignored by the guard, and a tag that does not name
+      # package.json's version is a stray (release.yml refuses it too); neither
+      # may move the pins.
+      - name: Check the tag names this release
+        id: release
+        if: github.event_name == 'push'
+        run: |
+          if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$GITHUB_REF_NAME is not a plain vX.Y.Z tag; the pins stay put"
+            exit 0
+          fi
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+      - name: Bump every caller to the release commit
+        if: github.event_name == 'workflow_dispatch' || steps.release.outputs.release == 'true'
+        run: node scripts/bump-guard-pins.mjs --target "$PIN_TARGET"
+        env:
+          PIN_TARGET: ${{ inputs.target || github.sha }}
+          PIN_TOKEN: ${{ secrets.PIN_TOKEN }}

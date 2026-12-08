@@ -1,10 +1,11 @@
 name: Guard pin
 
 # Callers pin the shared scan to a commit, so a guard fix reaches them only when
-# the pin is bumped. This workflow compares the caller's pin with the commit of the
-# newest vX.Y.Z release tag and fails when they differ, which surfaces as a red
-# scheduled run and a notification to the repository's watchers. Only plain
-# vX.Y.Z tags count, so prerelease tags such as v4.3.0-beta.1 are ignored.
+# the pin is bumped. This workflow compares every pinned workflow's commit with
+# the commit of the newest vX.Y.Z release tag and fails when any differ, which
+# surfaces as a red scheduled run and a notification to the repository's
+# watchers. Only plain vX.Y.Z tags count, so prerelease tags such as
+# v4.3.0-beta.1 are ignored.
 #
 # It deliberately does not compare against main: a docs or other non-guard commit
 # there used to invalidate every caller's pin, so every storage commit meant bumping
@@ -64,7 +65,7 @@ jobs:
           echo "guard release: ${tag} (${sha:0:7})"
           echo "GUARD_RELEASE_SHA=${sha}" >> "$GITHUB_ENV"
 
-      - name: Compare this repository's pin with the latest release
+      - name: Compare this repository's pinned workflows with the latest release
         run: |
           set -euo pipefail
-          bash "$RUNNER_TEMP/check-guard-pin.sh" .github/workflows/secret-scan.yml "$GUARD_RELEASE_SHA"
+          bash "$RUNNER_TEMP/check-guard-pin.sh" .github/workflows "$GUARD_RELEASE_SHA"
