@@ -17,7 +17,7 @@ function jobBlock(source: string, job: string): string {
 }
 
 describe("main workflow", () => {
-	it("caps every matrix leg well under GitHub's six-hour default", () => {
+	it("caps every matrix leg at ten minutes", () => {
 		// Each OS in the matrix is its own job, so the job-level cap applies per
 		// leg. Twelve recent runs spent 33-53s on ubuntu, 37-77s on macOS and
 		// 57-89s on Windows, so a cap below a few minutes would kill real runs.
@@ -25,7 +25,6 @@ describe("main workflow", () => {
 		expect(block).toMatch(/^ {4}runs-on: .*matrix\.os/m);
 		const minutes = Number(/timeout-minutes:\s*(\d+)/.exec(block)?.[1]);
 
-		expect(minutes).toBeGreaterThanOrEqual(5);
-		expect(minutes).toBeLessThan(360);
+		expect(minutes).toBe(10);
 	});
 });
