@@ -12,6 +12,11 @@ jobs:
   main:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # Each leg is its own job, so this caps them one by one. Twelve recent runs
+    # spent 33-53s on ubuntu, 37-77s on macOS and 57-89s on Windows; ten minutes
+    # leaves a cold-cache run room and still bounds a hang well below GitHub's
+    # six-hour default, the same cap the shared scan job carries.
+    timeout-minutes: 10
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
