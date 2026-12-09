@@ -37,7 +37,7 @@ The job does not run on a prerelease or on a tag that does not match `package.js
 
 ### Token
 
-The job needs a fine-grained `PIN_TOKEN` with `contents: write` on every caller. A missing token is a deployment gap, not a bad bump. The script prints a warning and exits 0, so the release is not turned red. The pins stay where they are, and a later `workflow_dispatch` run moves them. If one repository cannot be read, parsed or written, the run exits 1 and names it.
+The job needs a fine-grained `PIN_TOKEN` with `Contents: read and write` and `Workflows: read and write` on every caller, because the commit touches files under `.github/workflows/`. A missing token is a deployment gap, not a bad bump. The script prints a warning and exits 0, so the release is not turned red. The pins stay where they are, and a later `workflow_dispatch` run moves them. If one repository cannot be read, parsed or written, the run exits 1 and names it.
 
 ### Running it by hand
 

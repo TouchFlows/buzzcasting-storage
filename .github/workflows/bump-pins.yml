@@ -6,9 +6,10 @@ name: Bump guard pins
 # (v4.2.3 while v4.2.4 was tagged), so the tag that publishes the package now
 # moves the pins in one run. A caller already at the commit is left alone.
 #
-# Needs a fine-grained token with contents: write on every caller repository, in
-# the PIN_TOKEN secret. Without it the job skips with a warning and leaves the
-# pins for a later run.
+# Needs a fine-grained token with Contents: read and write and Workflows: read
+# and write on every caller repository, in the PIN_TOKEN secret; a commit that
+# touches .github/workflows/ needs the Workflows permission. Without it the job
+# skips with a warning and leaves the pins for a later run.
 on:
   push:
     tags:

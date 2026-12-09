@@ -17,9 +17,11 @@
  * Usage:
  *   node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> [--dry-run]
  *
- * Requires PIN_TOKEN with contents: write on every repository listed in
- * CALLER_REPOS. A missing token is not an error: the job prints a warning and
- * exits 0 so a release is not turned red by a deployment gap.
+ * Requires PIN_TOKEN with Contents: read and write and Workflows: read and
+ * write on every repository listed in CALLER_REPOS, because the commit touches
+ * files under .github/workflows/. A missing token is not an error: the job
+ * prints a warning and exits 0 so a release is not turned red by a deployment
+ * gap.
  *
  * Exit codes:
  *   0  every caller is at the target (bumped now, already there, or skipped)
