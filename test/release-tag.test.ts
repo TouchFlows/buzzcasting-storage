@@ -28,6 +28,11 @@ function repository(version = "1.0.0") {
 	return { work, remote, git };
 }
 
+// Delete one loose object from the clone, as a partial clone would miss it.
+function removeObject(work: string, sha: string) {
+	rmSync(join(work, ".git", "objects", sha.slice(0, 2), sha.slice(2)), { force: true });
+}
+
 function run(cwd: string) {
 	return spawnSync("bash", [script], { cwd, encoding: "utf8" });
 }
@@ -382,9 +387,7 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
 		const head = repo.git("rev-parse", "HEAD").trim();
 		const blob = repo.git("rev-parse", `${head}:package.json`).trim();
-		const remove = (sha: string) =>
-			rmSync(join(repo.work, ".git", "objects", sha.slice(0, 2), sha.slice(2)), { force: true });
-		remove(blob);
+		removeObject(repo.work, blob);
 		const result = checkTarget(repo.remote, head, repo.work);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("package-json-missing: ");
@@ -400,9 +403,7 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
 		const head = repo.git("rev-parse", "HEAD").trim();
 		const tree = repo.git("rev-parse", `${head}^{tree}`).trim();
-		const remove = (sha: string) =>
-			rmSync(join(repo.work, ".git", "objects", sha.slice(0, 2), sha.slice(2)), { force: true });
-		remove(tree);
+		removeObject(repo.work, tree);
 		const result = checkTarget(repo.remote, head, repo.work);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("package-json-missing: ");
