@@ -28,11 +28,6 @@ function repository(version = "1.0.0") {
 	return { work, remote, git };
 }
 
-// Delete one loose object from the clone, as a partial clone would miss it.
-function removeObject(work: string, sha: string) {
-	rmSync(join(work, ".git", "objects", sha.slice(0, 2), sha.slice(2)), { force: true });
-}
-
 function run(cwd: string) {
 	return spawnSync("bash", [script], { cwd, encoding: "utf8" });
 }
@@ -246,6 +241,12 @@ describe("check release target", () => {
 
 	function checkTarget(remote: string, targetSha: string, cwd: string, env?: NodeJS.ProcessEnv) {
 		return spawnSync("bash", [targetScript, targetSha, remote], { cwd, env, encoding: "utf8" });
+	}
+
+	// Delete one loose object from the clone, as a partial clone would miss it. No
+	// `force`: an object that is not loose must fail the test, not vanish quietly.
+	function removeObject(work: string, sha: string) {
+		rmSync(join(work, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
 	}
 
 	it("passes for the newest annotated release commit", () => {
