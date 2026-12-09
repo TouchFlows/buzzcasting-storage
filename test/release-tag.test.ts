@@ -63,7 +63,7 @@ describe("release script", () => {
 	it("has release.yml refuse a tag that is not annotated", () => {
 		const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
 		expect(workflow).toContain("Verify the pushed tag is annotated");
-		expect(workflow).toContain('"$kind" != "tag"');
+		expect(workflow).toContain("\"$kind\" != \"tag\"");
 	});
 });
 
@@ -231,5 +231,86 @@ describe("pre-push release tag guard", () => {
 		const result = runHook(repo.work, `(delete) ${zeros} refs/tags/v1.0.0 ${zeros}\n`);
 
 		expect(result.status).toBe(0);
+	});
+});
+
+// A dispatch takes any commit, so the fan-out must refuse one that is not the
+// newest release; only a tag push proves the commit is the one that shipped.
+describe("check release target", () => {
+	const targetScript = join(__dirname, "..", "scripts", "check-release-target.sh");
+
+	function checkTarget(remote: string, targetSha: string) {
+		return spawnSync("bash", [targetScript, targetSha, remote], { encoding: "utf8" });
+	}
+
+	it("passes for the newest annotated release commit", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, head);
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("is v1.0.0");
+	});
+
+	it("refuses a commit that is not the newest release", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const released = repo.git("rev-parse", "HEAD").trim();
+		repo.git("commit", "-q", "--allow-empty", "-m", "chore: after the release");
+		const other = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, other);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("is not the newest release");
+		expect(result.stderr).toContain(`v1.0.0 is ${released.slice(0, 7)}`);
+	});
+
+	// Lexical order would pick v1.9.0 over v1.10.0 and refuse the real release.
+	it("uses version order to pick the newest tag", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.9.0", "-m", "v1.9.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.9.0");
+		repo.git("commit", "-q", "--allow-empty", "-m", "feat: one more");
+		repo.git("tag", "-a", "v1.10.0", "-m", "v1.10.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.10.0");
+		const newest = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, newest);
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("is v1.10.0");
+	});
+
+	it("accepts a lightweight newest tag", () => {
+		const repo = repository();
+		repo.git("tag", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		expect(checkTarget(repo.remote, head).status).toBe(0);
+	});
+
+	it("fails when the remote has no vX.Y.Z tag", () => {
+		const repo = repository();
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, head);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("has no vX.Y.Z release tag");
+	});
+
+	it("rejects a target that is not a commit", () => {
+		const repo = repository();
+
+		const result = checkTarget(repo.remote, "main");
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("not a 40-character commit");
 	});
 });

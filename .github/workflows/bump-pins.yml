@@ -62,6 +62,15 @@ jobs:
           fi
           echo "release=true" >> "$GITHUB_OUTPUT"
 
+      # A dispatch takes any 40-hex value. A wrong or stale commit would pin
+      # every caller to something no release published, so the target must be
+      # the newest vX.Y.Z release commit before the fan-out writes anything.
+      - name: Check the target is the newest release
+        if: github.event_name == 'workflow_dispatch'
+        run: bash scripts/check-release-target.sh "$PIN_TARGET"
+        env:
+          PIN_TARGET: ${{ inputs.target }}
+
       - name: Bump every caller to the release commit
         if: github.event_name == 'workflow_dispatch' || steps.release.outputs.release == 'true'
         run: |

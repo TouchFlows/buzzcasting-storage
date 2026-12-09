@@ -354,4 +354,9 @@ describe("bump workflow", () => {
 		expect(workflowText).toContain("inputs.dry_run");
 		expect(workflowText).toContain("--dry-run");
 	});
+
+	it("checks a dispatch target against the newest release", () => {
+		expect(workflowText).toContain("check-release-target.sh");
+		expect(workflowText).toContain("inputs.target");
+	});
 });

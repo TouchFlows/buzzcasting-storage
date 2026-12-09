@@ -27,7 +27,7 @@ A caller pins the shared scan, the guard and the watchdog to one commit. `script
 - leaves a caller already at that commit alone and reports it as `current`;
 - commits all changed files as one commit per repository through the Git Data API (`tree` → `commit` → `ref` update), without a force-push.
 
-The job does not run on a prerelease or on a tag that does not match `package.json`; a mismatch fails the run instead of moving the pins. A `workflow_dispatch` run takes an explicit `target` commit, skips the tag check, and can set `dry_run` to list the changes without writing to any caller.
+The job does not run on a prerelease or on a tag that does not match `package.json`; a mismatch fails the run instead of moving the pins. A `workflow_dispatch` run takes an explicit `target` commit, but refuses one that is not the newest `vX.Y.Z` release commit, so a typo or a stale SHA cannot pin the fleet to an unreleased commit. It can also set `dry_run` to list the changes without writing to any caller.
 
 `secret-scan.yml` is the one required pin: a caller without it is an error. `guard-pin.yml` and `scheduled-run-watch.yml` are bumped when the caller carries them. The guard treats them the same way: it checks every pinned workflow that is present.
 
