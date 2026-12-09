@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -372,6 +372,24 @@ describe("check release target", () => {
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("no-package-json: ");
 		expect(result.stderr).not.toContain("version-mismatch");
+	});
+
+	// A partial clone can hold the commit but miss the package.json blob; that
+	// is a missing object, not a missing file.
+	it("names a missing package.json object", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+		const blob = repo.git("rev-parse", `${head}:package.json`).trim();
+		const remove = (sha: string) =>
+			rmSync(join(repo.work, ".git", "objects", sha.slice(0, 2), sha.slice(2)), { force: true });
+		remove(blob);
+		const result = checkTarget(repo.remote, head, repo.work);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("package-json-missing: ");
+		expect(result.stderr).toContain("has no package.json object");
+		expect(result.stderr).not.toContain("no-package-json");
 	});
 
 	// An empty version is not a mismatch: the file has no version at all, and the

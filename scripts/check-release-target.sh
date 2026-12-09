@@ -65,8 +65,12 @@ if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
 		exit 2
 	fi
 fi
-if ! pkg_text=$(git show "$sha:package.json" 2>/dev/null); then
+if ! git ls-tree "$sha" -- package.json 2>/dev/null | grep -q .; then
 	echo "check-release-target: no-package-json: $sha has no package.json" >&2
+	exit 1
+fi
+if ! pkg_text=$(git show "$sha:package.json" 2>/dev/null); then
+	echo "check-release-target: package-json-missing: $sha has no package.json object" >&2
 	exit 1
 fi
 pkg_version=$(printf '%s\n' "$pkg_text" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
