@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,6 +223,33 @@ describe("newest-release check", () => {
 
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("is not the newest release");
+	});
+
+	it("refuses a tag that does not match its package.json version", () => {
+		const work = mkdtempSync(join(tmpdir(), "bump-release-"));
+		const git = (...args: string[]) =>
+			execFileSync(
+				"git",
+				["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+				{ cwd: work, encoding: "utf8" },
+			);
+		writeFileSync(join(work, "package.json"), `${JSON.stringify({ version: "0.9.0" })}\n`);
+		git("init", "-q", "-b", "main");
+		git("add", "package.json");
+		git("commit", "-q", "-m", "chore: package");
+		const head = git("rev-parse", "HEAD").trim();
+		git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		git("remote", "add", "origin", ".");
+
+		const result = spawnSync(process.execPath, [script, "--target", head], {
+			cwd: work,
+			encoding: "utf8",
+			env: { ...process.env, PIN_TOKEN: "token", PIN_ORIGIN: "" },
+		});
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("version-mismatch: ");
+		expect(result.stderr).toContain("has package.json version '0.9.0', not 1.0.0");
 	});
 });
 

@@ -15,8 +15,10 @@
  * left alone, so the job is safe to re-run.
  *
  * Before it writes, it refuses a target that is not the newest vX.Y.Z release
- * commit, with scripts/check-release-target.sh. A run with PIN_ORIGIN set skips
- * that check: the hook points at a fake server, which cannot write to GitHub.
+ * commit, with scripts/check-release-target.sh; the tag's commit must also
+ * carry a package.json whose version is the tag. A run with PIN_ORIGIN set
+ * skips that check: the hook points at a fake server, which cannot write to
+ * GitHub.
  *
  * Usage:
  *   node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> [--dry-run]

@@ -5,7 +5,8 @@
 # the newest, and release.yml refuses a tag that does not match package.json.
 # A workflow_dispatch takes any 40-hex value instead, so a typo or a stale SHA
 # could pin every caller to a commit that was never released. This checks the
-# target against the newest vX.Y.Z tag before the fan-out writes anything.
+# target against the newest vX.Y.Z tag before the fan-out writes anything, and
+# that the tag's commit has a package.json whose version is the tag.
 #
 # Usage: check-release-target.sh <target-sha> [remote]
 #
@@ -50,6 +51,23 @@ fi
 if [ "$sha" != "$target" ]; then
 	echo "check-release-target: $target is not the newest release; $tag is ${sha:0:7}" >&2
 	echo "  use $sha (the commit of $tag)" >&2
+	exit 1
+fi
+
+# The tag's commit must carry a package.json whose version is the tag, so a
+# stray tag cannot be the release target.
+version="${tag#v}"
+if ! git fetch --quiet "$remote" "refs/tags/$tag" 2>/dev/null; then
+	echo "check-release-target: fetch-failed: cannot get tag $tag from $remote" >&2
+	exit 2
+fi
+if ! pkg_text=$(git show "$sha:package.json" 2>/dev/null); then
+	echo "check-release-target: no-package-json: $sha has no package.json" >&2
+	exit 1
+fi
+pkg_version=$(printf '%s\n' "$pkg_text" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+if [ "$pkg_version" != "$version" ]; then
+	echo "check-release-target: version-mismatch: $sha has package.json version '$pkg_version', not $version" >&2
 	exit 1
 fi
 

@@ -239,8 +239,8 @@ describe("pre-push release tag guard", () => {
 describe("check release target", () => {
 	const targetScript = join(__dirname, "..", "scripts", "check-release-target.sh");
 
-	function checkTarget(remote: string, targetSha: string) {
-		return spawnSync("bash", [targetScript, targetSha, remote], { encoding: "utf8" });
+	function checkTarget(remote: string, targetSha: string, cwd: string) {
+		return spawnSync("bash", [targetScript, targetSha, remote], { cwd, encoding: "utf8" });
 	}
 
 	it("passes for the newest annotated release commit", () => {
@@ -249,7 +249,7 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
 		const head = repo.git("rev-parse", "HEAD").trim();
 
-		const result = checkTarget(repo.remote, head);
+		const result = checkTarget(repo.remote, head, repo.work);
 
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("is v1.0.0");
@@ -263,7 +263,7 @@ describe("check release target", () => {
 		repo.git("commit", "-q", "--allow-empty", "-m", "chore: after the release");
 		const other = repo.git("rev-parse", "HEAD").trim();
 
-		const result = checkTarget(repo.remote, other);
+		const result = checkTarget(repo.remote, other, repo.work);
 
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("is not the newest release");
@@ -272,7 +272,7 @@ describe("check release target", () => {
 
 	// Lexical order would pick v1.9.0 over v1.10.0 and refuse the real release.
 	it("uses version order to pick the newest tag", () => {
-		const repo = repository();
+		const repo = repository("1.10.0");
 		repo.git("tag", "-a", "v1.9.0", "-m", "v1.9.0");
 		repo.git("push", "-q", "origin", "refs/tags/v1.9.0");
 		repo.git("commit", "-q", "--allow-empty", "-m", "feat: one more");
@@ -280,7 +280,7 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v1.10.0");
 		const newest = repo.git("rev-parse", "HEAD").trim();
 
-		const result = checkTarget(repo.remote, newest);
+		const result = checkTarget(repo.remote, newest, repo.work);
 
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("is v1.10.0");
@@ -292,14 +292,14 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
 		const head = repo.git("rev-parse", "HEAD").trim();
 
-		expect(checkTarget(repo.remote, head).status).toBe(0);
+		expect(checkTarget(repo.remote, head, repo.work).status).toBe(0);
 	});
 
 	it("fails when the remote has no vX.Y.Z tag", () => {
 		const repo = repository();
 		const head = repo.git("rev-parse", "HEAD").trim();
 
-		const result = checkTarget(repo.remote, head);
+		const result = checkTarget(repo.remote, head, repo.work);
 
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("has no vX.Y.Z release tag");
@@ -308,7 +308,7 @@ describe("check release target", () => {
 	it("rejects a target that is not a commit", () => {
 		const repo = repository();
 
-		const result = checkTarget(repo.remote, "main");
+		const result = checkTarget(repo.remote, "main", repo.work);
 
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("not a 40-character commit");
@@ -320,7 +320,7 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
 		const head = repo.git("rev-parse", "HEAD").trim();
 
-		expect(checkTarget(repo.remote, head.toUpperCase()).status).toBe(0);
+		expect(checkTarget(repo.remote, head.toUpperCase(), repo.work).status).toBe(0);
 	});
 
 	// A prerelease is not a release; it must not satisfy the newest-release check.
@@ -330,9 +330,40 @@ describe("check release target", () => {
 		repo.git("push", "-q", "origin", "refs/tags/v2.0.0-beta.1");
 		const head = repo.git("rev-parse", "HEAD").trim();
 
-		const result = checkTarget(repo.remote, head);
+		const result = checkTarget(repo.remote, head, repo.work);
 
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("has no vX.Y.Z release tag");
+	});
+
+	// A stray tag cannot be the release target: the tag's commit must have a
+	// package.json whose version is the tag.
+	it("refuses a tag whose commit does not match the tag version", () => {
+		const repo = repository();
+		repo.git("tag", "v1.0.1");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.1");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, head, repo.work);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("version-mismatch: ");
+		expect(result.stderr).toContain("has package.json version '1.0.0', not 1.0.1");
+		expect(result.stderr).not.toContain("no-package-json");
+	});
+
+	it("refuses a tag whose commit has no package.json", () => {
+		const repo = repository();
+		repo.git("rm", "-q", "package.json");
+		repo.git("commit", "-q", "-m", "remove package.json");
+		const head = repo.git("rev-parse", "HEAD").trim();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+
+		const result = checkTarget(repo.remote, head, repo.work);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("no-package-json: ");
+		expect(result.stderr).not.toContain("version-mismatch");
 	});
 });

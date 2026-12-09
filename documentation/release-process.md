@@ -46,7 +46,7 @@ PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> 
 PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit>
 ```
 
-A local run refuses a target that is not the newest `vX.Y.Z` release commit, the same as the dispatch. `PIN_ORIGIN` is the fake-server hook; it skips that check.
+A local run refuses a target that is not the newest `vX.Y.Z` release commit, and a tag whose commit does not match its `package.json` version, the same as the dispatch. `PIN_ORIGIN` is the fake-server hook; it skips that check.
 
 A dry run from GitHub needs the workflow on `main`:
 

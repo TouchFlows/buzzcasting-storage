@@ -64,8 +64,9 @@ jobs:
 
       # A dispatch takes any 40-hex value, for a dry run or not. A wrong or
       # stale commit would pin every caller to something no release
-      # published, so the target must be the newest vX.Y.Z release commit
-      # before the fan-out writes anything.
+      # published, so the target must be the newest vX.Y.Z release commit,
+      # and that commit's package.json must match the tag, before the
+      # fan-out writes anything.
       - name: Check the target is the newest release
         if: github.event_name == 'workflow_dispatch'
         run: bash scripts/check-release-target.sh "$PIN_TARGET"
