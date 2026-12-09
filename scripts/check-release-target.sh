@@ -17,6 +17,9 @@ set -uo pipefail
 target="${1:-}"
 remote="${2:-origin}"
 
+# A hand-typed SHA may be upper case; compare with the lowercase form.
+target=$(printf '%s' "$target" | tr 'A-F' 'a-f')
+
 if ! printf '%s' "$target" | grep -Eq '^[0-9a-f]{40}$'; then
 	echo "check-release-target: '$target' is not a 40-character commit" >&2
 	exit 2

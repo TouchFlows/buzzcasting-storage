@@ -313,4 +313,26 @@ describe("check release target", () => {
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("not a 40-character commit");
 	});
+
+	it("accepts an upper case target", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		expect(checkTarget(repo.remote, head.toUpperCase()).status).toBe(0);
+	});
+
+	// A prerelease is not a release; it must not satisfy the newest-release check.
+	it("refuses when only a prerelease tag exists", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v2.0.0-beta.1", "-m", "v2.0.0-beta.1");
+		repo.git("push", "-q", "origin", "refs/tags/v2.0.0-beta.1");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, head);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("has no vX.Y.Z release tag");
+	});
 });
