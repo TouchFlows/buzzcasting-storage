@@ -239,8 +239,8 @@ describe("pre-push release tag guard", () => {
 describe("check release target", () => {
 	const targetScript = join(__dirname, "..", "scripts", "check-release-target.sh");
 
-	function checkTarget(remote: string, targetSha: string, cwd: string) {
-		return spawnSync("bash", [targetScript, targetSha, remote], { cwd, encoding: "utf8" });
+	function checkTarget(remote: string, targetSha: string, cwd: string, env?: NodeJS.ProcessEnv) {
+		return spawnSync("bash", [targetScript, targetSha, remote], { cwd, env, encoding: "utf8" });
 	}
 
 	it("passes for the newest annotated release commit", () => {
@@ -365,5 +365,41 @@ describe("check release target", () => {
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("no-package-json: ");
 		expect(result.stderr).not.toContain("version-mismatch");
+	});
+
+	// The tag list can be read while the fetch of the tag fails - a network fault
+	// at the second call. A stub git that refuses only `fetch` reaches that
+	// branch, and the message must name the fetch, not the version.
+	it("names a failed tag fetch", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		// Resolve the real git before the stub dir goes on PATH.
+		const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+		const stub = mkdtempSync(join(tmpdir(), "git-stub-"));
+		writeFileSync(
+			join(stub, "git"),
+			[
+				"#!/usr/bin/env bash",
+				"[ \"$1\" = fetch ] && { echo 'stub: no network' >&2; exit 1; }",
+				"exec \"$REAL_GIT\" \"$@\"",
+				"",
+			].join("\n"),
+			{ mode: 0o755 },
+		);
+
+		const result = checkTarget(repo.remote, head, repo.work, {
+			...process.env,
+			PATH: `${stub}:${process.env.PATH ?? ""}`,
+			REAL_GIT: realGit,
+		});
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("fetch-failed: ");
+		expect(result.stderr).toContain("cannot get tag v1.0.0 from");
+		expect(result.stderr).not.toContain("version-mismatch");
+		expect(result.stderr).not.toContain("no-package-json");
 	});
 });
