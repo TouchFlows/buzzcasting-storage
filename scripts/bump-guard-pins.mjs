@@ -14,6 +14,10 @@
  * commit per repository. A repository already at that commit is reported and
  * left alone, so the job is safe to re-run.
  *
+ * Before it writes, it refuses a target that is not the newest vX.Y.Z release
+ * commit, with scripts/check-release-target.sh. A run with PIN_ORIGIN set skips
+ * that check: the hook points at a fake server, which cannot write to GitHub.
+ *
  * Usage:
  *   node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> [--dry-run]
  *
@@ -26,9 +30,11 @@
  * Exit codes:
  *   0  every caller is at the target (bumped now, already there, or skipped)
  *   1  at least one caller could not be read, parsed or written
- *   2  the invocation is unusable (no target)
+ *   2  the invocation is unusable (no target, or one that is not the newest release)
  */
 
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
@@ -235,6 +241,18 @@ async function main() {
 	if (!token) {
 		console.error("::warning::bump-guard-pins: PIN_TOKEN is not set; skipping the pin fan-out");
 		process.exit(EXIT_OK);
+	}
+	// A local run writes to GitHub, so it takes the same newest-release rule as
+	// the dispatch. PIN_ORIGIN is the fake-server hook, which cannot write.
+	if (!process.env.PIN_ORIGIN) {
+		try {
+			execFileSync("bash", [join(import.meta.dirname, "check-release-target.sh"), args.target], {
+				stdio: ["ignore", "inherit", "inherit"],
+			});
+		} catch {
+			console.error("bump-guard-pins: refusing a target that is not the newest release commit");
+			process.exit(EXIT_UNUSABLE);
+		}
 	}
 	const client = {
 		origin: process.env.PIN_ORIGIN || "https://api.github.com",

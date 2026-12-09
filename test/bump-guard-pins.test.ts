@@ -1,6 +1,7 @@
-import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -196,9 +197,39 @@ describe("command line", () => {
 	});
 });
 
+// A local run writes to GitHub, so it must refuse the same targets the dispatch
+// refuses. A temp repository with itself as origin keeps the check offline.
+describe("newest-release check", () => {
+	it("refuses a target that is not the newest release", () => {
+		const work = mkdtempSync(join(tmpdir(), "bump-release-"));
+		const git = (...args: string[]) =>
+			execFileSync(
+				"git",
+				["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args],
+				{ cwd: work, encoding: "utf8" },
+			);
+		git("init", "-q", "-b", "main");
+		git("commit", "-q", "--allow-empty", "-m", "release");
+		git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		git("remote", "add", "origin", ".");
+		git("commit", "-q", "--allow-empty", "-m", "after the release");
+		const other = git("rev-parse", "HEAD").trim();
+
+		const result = spawnSync(process.execPath, [script, "--target", other], {
+			cwd: work,
+			encoding: "utf8",
+			env: { ...process.env, PIN_TOKEN: "token", PIN_ORIGIN: "" },
+		});
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toContain("is not the newest release");
+	});
+});
+
 // Exercises the real GitHub request paths and bodies end to end: a local HTTP
 // server answers every call the script makes, so a change to a URL, method or
-// payload shape breaks here instead of in production.
+// payload shape breaks here instead of in production. The target below is not a
+// release, so these runs also prove that PIN_ORIGIN bypasses the release check.
 describe("fan-out against a fake GitHub server", () => {
 	const workflowText = (name: string, ref: string) =>
 		`name: Caller\n\njobs:\n  x:\n    uses: TouchFlows/buzzcasting-storage/.github/workflows/${name}@${ref}\n    with:\n      guard-ref: ${older}\n`;
