@@ -1,6 +1,6 @@
 import type { IStorageOptions } from "buzzcasting-utils";
 import { API } from "buzzcasting-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BuzzcastingStorageManager } from "../src/manager";
 
 function makeManager(): BuzzcastingStorageManager {
@@ -72,5 +72,22 @@ describe("buzzcastingStorageManager.processResponse", () => {
 		});
 
 		await expect(manager.update({})).resolves.toBeUndefined();
+	});
+});
+
+// Caches filled before the per-widget cap existed are trimmed once per tab, on
+// the first storage init. The sweep takes no widget, so it covers all of them.
+// The prune itself is covered in test/dexie-prune.test.ts; this only asserts
+// that the startup path reaches it.
+describe("buzzcastingStorageManager.startBroadcastListener", () => {
+	it("sweeps the cache once at startup", () => {
+		const manager = makeManager();
+		const prune = vi.fn(async () => 0);
+		(manager as any).sm = { pruneMessages: prune };
+
+		manager.startBroadcastListener();
+
+		expect(prune).toHaveBeenCalledTimes(1);
+		expect(prune).toHaveBeenCalledWith();
 	});
 });

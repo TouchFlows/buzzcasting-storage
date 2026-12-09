@@ -362,6 +362,12 @@ export class BuzzcastingStorageManager {
 			};
 			this.bc.postMessage({ event: EVENTS.STORAGE_INIT, data: {} });
 		}
+
+		// One-off sweep at startup: trim caches that were filled before the
+		// per-widget cap existed, and whatever accumulated while this tab was
+		// closed. Pruning also runs at the end of every setMessages; this only
+		// catches the backlog, so it is fire-and-forget.
+		void this.sm?.pruneMessages();
 	};
 
 	public broadcastMessage = (eventName: string, detail: any) => {

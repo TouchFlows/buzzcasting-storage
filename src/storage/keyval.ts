@@ -151,6 +151,11 @@ export default class KeyvalClient {
 		return await new Promise<number>((resolve) => resolve(0));
 	};
 
+	pruneMessages = async (_widgetId?: string): Promise<number> => {
+		console.debug(`pruneMessages not implemented for ${this.options.storage}`);
+		return 0;
+	};
+
 	hideMessage = async (id: string, visible: number) => {
 		console.debug(
 			`hideMessage ${id} ${visible} not implemented for ${this.options.storage}`,

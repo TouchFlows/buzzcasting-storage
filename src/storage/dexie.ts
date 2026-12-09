@@ -17,6 +17,12 @@ import {
 } from "buzzcasting-utils";
 import Dexie from "dexie";
 
+/**
+ * Topics (and therefore messages) kept per widget in the local cache, mirroring
+ * the per-widget retention of the tenant databases in connect-next.
+ */
+const TOPICS_PER_WIDGET = 50;
+
 export default class DexieClient {
 	private db: Dexie;
 	public subscribers: Array<any> = [];
@@ -589,6 +595,101 @@ export default class DexieClient {
 	};
 
 	/**
+	 * Cap the cached topics per widget and reap unreferenced messages.
+	 *
+	 * Without a widget this sweeps every widget; that is the startup sweep for
+	 * caches filled before the cap existed. `setMessages` calls it with the widget
+	 * it just wrote.
+	 *
+	 * Errors are logged and swallowed so a failed prune cannot fail the write
+	 * that triggered it.
+	 * @returns number of topics rows deleted
+	 */
+	pruneMessages = async (widgetId?: string): Promise<number> => {
+		try {
+			const widgetIds: string[] = widgetId
+				? [widgetId]
+				: ((await this.db
+						.table(API.TOPICS)
+						.orderBy("widget_id")
+						.uniqueKeys()) as string[]);
+
+			let deleted = 0;
+			for (const widget of widgetIds) {
+				deleted += await this.pruneWidgetTopics(widget);
+			}
+
+			if (deleted > 0) {
+				log(3, [
+					"%cprune%c %cstorage%c %cmessages",
+					CSS.OK,
+					CSS.NONE,
+					CSS.STORAGE,
+					CSS.NONE,
+					CSS.MESSAGES,
+					`${deleted} topics deleted`,
+				]);
+			}
+			return deleted;
+		} catch (error: any) {
+			log(2, [
+				"%cprune%c %cstorage%c %cmessages",
+				CSS.KO,
+				CSS.NONE,
+				CSS.STORAGE,
+				CSS.NONE,
+				CSS.MESSAGES,
+				widgetId,
+				error.message,
+			]);
+			return 0;
+		}
+	};
+
+	/**
+	 * Trim one widget's topics to its newest TOPICS_PER_WIDGET rows, then delete
+	 * the `messages` rows no topics row references any more. A messages row is
+	 * shared by every widget that received the message, so it can only be reaped
+	 * once its last topics row is gone.
+	 */
+	private pruneWidgetTopics = async (widgetId: string): Promise<number> => {
+		const topics: any[] = await this.db
+			.table(API.TOPICS)
+			.where("widget_id")
+			.equals(widgetId)
+			.toArray();
+
+		if (topics.length <= TOPICS_PER_WIDGET) {
+			return 0;
+		}
+
+		// Newest first; message_id breaks `utc` ties so the survivors are stable.
+		const stale = topics
+			.sort(
+				(a: any, b: any) =>
+					b.utc - a.utc || `${b.message_id}`.localeCompare(`${a.message_id}`),
+			)
+			.slice(TOPICS_PER_WIDGET);
+
+		for (const topic of stale) {
+			await this.db
+				.table(API.TOPICS)
+				.delete([topic.widget_id, topic.message_id]);
+
+			const references: number = await this.db
+				.table(API.TOPICS)
+				.where("message_id")
+				.equals(topic.message_id)
+				.count();
+			if (references === 0) {
+				await this.db.table(API.MESSAGES).delete(topic.message_id);
+			}
+		}
+
+		return stale.length;
+	};
+
+	/**
 	 * Retrieve Messages Data
 	 * @param query IQuery
 	 * @returns IResponse
@@ -900,6 +1001,11 @@ export default class DexieClient {
 				}));
 			}
 		}));
+
+		// Cap this widget's topics and reap the messages (embedded media, geo and
+		// dynamics live in `messages.data`) that no widget references any more.
+		await this.pruneMessages(query.widget);
+
 		return errorCount === 0 ? 201 : 400;
 	};
 
