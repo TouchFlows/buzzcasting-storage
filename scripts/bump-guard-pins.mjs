@@ -18,12 +18,13 @@
  *   node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> [--dry-run]
  *
  * Requires PIN_TOKEN with contents: write on every repository listed in
- * CALLER_REPOS.
+ * CALLER_REPOS. A missing token is not an error: the job prints a warning and
+ * exits 0 so a release is not turned red by a deployment gap.
  *
  * Exit codes:
- *   0  every caller is at the target (bumped now or already there)
+ *   0  every caller is at the target (bumped now, already there, or skipped)
  *   1  at least one caller could not be read, parsed or written
- *   2  the invocation is unusable (no target or no token)
+ *   2  the invocation is unusable (no target)
  */
 
 import process from "node:process";
@@ -230,11 +231,11 @@ async function main() {
 	}
 	const token = process.env.PIN_TOKEN;
 	if (!token) {
-		console.error("bump-guard-pins: PIN_TOKEN with contents: write on the callers is required");
-		process.exit(EXIT_UNUSABLE);
+		console.error("::warning::bump-guard-pins: PIN_TOKEN is not set; skipping the pin fan-out");
+		process.exit(EXIT_OK);
 	}
 	const client = {
-		origin: "https://api.github.com",
+		origin: process.env.PIN_ORIGIN || "https://api.github.com",
 		token,
 		branch: DEFAULT_BRANCH,
 		dryRun: args.dryRun,

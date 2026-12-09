@@ -7,7 +7,8 @@ name: Bump guard pins
 # moves the pins in one run. A caller already at the commit is left alone.
 #
 # Needs a fine-grained token with contents: write on every caller repository, in
-# the PIN_TOKEN secret. Without it the job fails before touching anything.
+# the PIN_TOKEN secret. Without it the job skips with a warning and leaves the
+# pins for a later run.
 on:
   push:
     tags:

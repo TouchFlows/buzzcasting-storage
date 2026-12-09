@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -174,12 +175,13 @@ describe("bumpRepo", () => {
 });
 
 describe("command line", () => {
-	it("refuses to run without a token", () => {
+	it("skips with a warning when there is no token", () => {
 		const result = spawnSync(process.execPath, [script, "--target", target], {
 			encoding: "utf8",
 			env: { ...process.env, PIN_TOKEN: "" },
 		});
-		expect(result.status).toBe(2);
+		expect(result.status).toBe(0);
+		expect(result.stderr).toContain("skipping");
 		expect(result.stderr).toContain("PIN_TOKEN");
 	});
 
@@ -190,5 +192,152 @@ describe("command line", () => {
 		});
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("--target");
+	});
+});
+
+// Exercises the real GitHub request paths and bodies end to end: a local HTTP
+// server answers every call the script makes, so a change to a URL, method or
+// payload shape breaks here instead of in production.
+describe("fan-out against a fake GitHub server", () => {
+	const workflowText = (name: string, ref: string) =>
+		`name: Caller\n\njobs:\n  x:\n    uses: TouchFlows/buzzcasting-storage/.github/workflows/${name}@${ref}\n    with:\n      guard-ref: ${older}\n`;
+
+	function startServer() {
+		const files = new Map<string, Map<string, string>>();
+		for (const repo of CALLER_REPOS) {
+			const store = new Map<string, string>();
+			for (const name of PINNED_WORKFLOWS) {
+				// one caller is missing scheduled-run-watch.yml to exercise the skip path
+				if (repo === "buzzcasting-backoffice" && name === "scheduled-run-watch.yml") {
+					continue;
+				}
+				store.set(`.github/workflows/${name}`, workflowText(name, older));
+			}
+			files.set(repo, store);
+		}
+		const requests: { method: string; path: string; body?: any }[] = [];
+		const server = createServer(async (req, res) => {
+			const url = new URL(req.url ?? "/", "http://127.0.0.1");
+			const path = url.pathname;
+			const chunks: string[] = [];
+			req.on("data", (c) => chunks.push(String(c)));
+			await new Promise<void>((resolve) => req.on("end", () => resolve()));
+			const raw = chunks.join("");
+			const body = raw ? JSON.parse(raw) : undefined;
+			requests.push({ method: req.method ?? "GET", path, body });
+
+			const send = (status: number, value: unknown) => {
+				res.writeHead(status, { "content-type": "application/json" });
+				res.end(typeof value === "string" ? value : JSON.stringify(value));
+			};
+
+			const contents = path.match(/^\/repos\/TouchFlows\/([^/]+)\/contents\/(.+)$/);
+			if (contents && req.method === "GET") {
+				const repo = contents[1]!;
+				const filePath = decodeURIComponent(contents[2]!);
+				const text = files.get(repo)?.get(filePath);
+				if (text === undefined) {
+					send(404, { message: "not found" });
+					return;
+				}
+				send(200, text);
+				return;
+			}
+			const ref = path.match(/^\/repos\/TouchFlows\/([^/]+)\/git\/ref\/heads\/main$/);
+			if (ref && req.method === "GET") {
+				send(200, { object: { sha: "c".repeat(40) } });
+				return;
+			}
+			const commit = path.match(/^\/repos\/TouchFlows\/([^/]+)\/git\/commits\/([0-9a-f]{40})$/);
+			if (commit && req.method === "GET") {
+				send(200, { tree: { sha: "d".repeat(40) } });
+				return;
+			}
+			const trees = path.match(/^\/repos\/TouchFlows\/([^/]+)\/git\/trees$/);
+			if (trees && req.method === "POST") {
+				send(200, { sha: "e".repeat(40) });
+				return;
+			}
+			const commits = path.match(/^\/repos\/TouchFlows\/([^/]+)\/git\/commits$/);
+			if (commits && req.method === "POST") {
+				send(200, { sha: "f".repeat(40) });
+				return;
+			}
+			const patch = path.match(/^\/repos\/TouchFlows\/([^/]+)\/git\/refs\/heads\/main$/);
+			if (patch && req.method === "PATCH") {
+				send(200, { object: { sha: "f".repeat(40) } });
+				return;
+			}
+			send(404, { message: `not found: ${path}` });
+		});
+		return new Promise<{ server: ReturnType<typeof createServer>; origin: string; requests: typeof requests }>((resolve) => {
+			server.listen(0, "127.0.0.1", () => {
+				const addr = server.address();
+				const port = typeof addr === "object" && addr ? addr.port : 0;
+				resolve({ server, origin: `http://127.0.0.1:${port}`, requests });
+			});
+		});
+	}
+
+	function runCli(origin: string, args: string[] = [], env: Record<string, string> = {}) {
+		return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+			const child = spawn(process.execPath, [script, "--target", target, ...args], {
+				env: { ...process.env, PIN_ORIGIN: origin, PIN_TOKEN: "token", ...env },
+			});
+			let stdout = "";
+			let stderr = "";
+			child.stdout.on("data", (c) => (stdout += c));
+			child.stderr.on("data", (c) => (stderr += c));
+			child.on("close", (code) => resolve({ status: code, stdout, stderr }));
+		});
+	}
+
+	it("bumps every caller and posts the right commit", async () => {
+		const { server, origin, requests } = await startServer();
+		try {
+			const result = await runCli(origin);
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain("bumped");
+			expect(result.stdout).toContain("repositories at");
+
+			const byMethod = (method: string) => requests.filter((r) => r.method === method);
+			expect(byMethod("GET").filter((r) => r.path.includes("/contents/")).length).toBe(CALLER_REPOS.length * PINNED_WORKFLOWS.length);
+			expect(byMethod("GET").filter((r) => r.path.endsWith("/git/ref/heads/main")).length).toBe(CALLER_REPOS.length);
+			expect(byMethod("GET").filter((r) => r.path.includes("/git/commits/")).length).toBe(CALLER_REPOS.length);
+			expect(byMethod("POST").filter((r) => r.path.endsWith("/git/trees")).length).toBe(CALLER_REPOS.length);
+			expect(byMethod("POST").filter((r) => r.path.endsWith("/git/commits")).length).toBe(CALLER_REPOS.length);
+			expect(byMethod("PATCH").length).toBe(CALLER_REPOS.length);
+
+			const treeBody = byMethod("POST").find((r) => r.path.endsWith("/git/trees"))!.body;
+			expect(treeBody.tree).toHaveLength(3);
+			expect(treeBody.tree.map((f: { path: string }) => f.path).sort()).toEqual(
+				PINNED_WORKFLOWS.map((n) => `.github/workflows/${n}`).sort(),
+			);
+			for (const file of treeBody.tree) {
+				expect(file.content).toContain(target);
+			}
+
+			const commitBody = byMethod("POST").find((r) => r.path.endsWith("/git/commits"))!.body;
+			expect(commitBody.message).toBe(commitMessage(target));
+			expect(commitBody.parents).toEqual(["c".repeat(40)]);
+
+			const patchBody = byMethod("PATCH")[0]!.body;
+			expect(patchBody.sha).toBe("f".repeat(40));
+			expect(patchBody.force).toBe(false);
+		} finally {
+			server.close();
+		}
+	});
+
+	it("does not write anything in dry-run mode", async () => {
+		const { server, origin, requests } = await startServer();
+		try {
+			const result = await runCli(origin, ["--dry-run"]);
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain("would bump");
+			expect(requests.filter((r) => r.method !== "GET").length).toBe(0);
+		} finally {
+			server.close();
+		}
 	});
 });

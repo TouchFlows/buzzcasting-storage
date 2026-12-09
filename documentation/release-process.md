@@ -12,8 +12,41 @@ Publishing to npm is CI-driven, triggered by pushing a version tag - not a local
 
    The shared pre-push hook is the other half: it reads the refs git is pushing and blocks any `refs/tags/vX.Y.Z` that is not an annotated tag, so a lightweight release tag cannot be published by `--tags`, a mirror push or an explicit refspec either.
 2. The tag push triggers `.github/workflows/release.yml` (`on: push: tags: ['v*']`), which checks out the tagged commit, installs, builds, runs the test suite again (an independent, authoritative re-check - not just trusting the local run), refuses a tag that is not annotated (the GitHub API's tag type must be `tag`, not `commit`), verifies the tag name exactly matches `package.json`'s version (a guard against ever publishing the wrong thing if a stray tag is pushed by hand), and only then runs `npm publish`.
+3. The same tag push also triggers `.github/workflows/bump-pins.yml`. It moves every caller's pinned workflows onto the release commit in one run, and leaves a caller already at that commit alone. It acts only on a plain `vX.Y.Z` tag that matches `package.json`. See [Bumping the shared pins](#bumping-the-shared-pins).
 
 **Why this exists**: before this, the same local `release` script ended with `npm publish` itself - a version could be bumped/tagged/committed locally without the publish step actually completing (or without ever running `npm run release` at all after a hand-edited version bump), and nothing would notice. That happened for real once (`buzzcasting-utils` hand-bumped for `EVENTS.UNSUBSCRIBE` but never published - only surfaced as a confusing type error in a downstream consumer's CI). Moving the actual `npm publish` into CI, gated on a real tag push, means "the tag exists on GitHub" and "the version is live on npm" can no longer silently drift apart.
+
+## Bumping the shared pins
+
+A caller pins the shared scan, the guard and the watchdog to one commit. `scripts/check-guard-pin.sh` fails the caller when that commit is not the newest `vX.Y.Z` release. Before the fan-out this was a manual edit in every repository, so a release was not really done until twelve repositories were changed. After `v4.2.4` was tagged, the fleet still pinned `v4.2.3` for a while.
+
+`.github/workflows/bump-pins.yml` runs on the same tag push and calls `scripts/bump-guard-pins.mjs`. For each repository in `CALLER_REPOS` (twelve today) it:
+
+- reads the pinned workflows from the caller's `main` through the GitHub API;
+- rewrites every `<workflow>@<commit>` in `uses:` and every `guard-ref: <commit>` to the release commit;
+- leaves a caller already at that commit alone and reports it as `current`;
+- commits all changed files as one commit per repository through the Git Data API (`tree` → `commit` → `ref` update), without a force-push.
+
+The job does not run on a prerelease or on a tag that does not match `package.json`; a mismatch fails the run instead of moving the pins. A `workflow_dispatch` run takes an explicit `target` commit and skips the tag check.
+
+`secret-scan.yml` is the one required pin: a caller without it is an error. `guard-pin.yml` and `scheduled-run-watch.yml` are bumped when the caller carries them. The guard treats them the same way: it checks every pinned workflow that is present.
+
+### Required pins
+
+`scheduled-run-watch.yml` stays optional. The guard catches a pin that lags or disagrees; it does not decide which workflows a repository adopts. The scan is required because it is the pin the guard exists for. The watchdog is checked whenever it is present, and every current caller carries it, so the half-bump check covers it today. A caller that adds the watchdog later gets the same check with no extra step. Making it required would fail a repository that runs the scan without the watchdog, and it would not protect a repository that also dropped `guard-pin.yml`, because the guard then never runs to see the missing file.
+
+### Token
+
+The job needs a fine-grained `PIN_TOKEN` with `contents: write` on every caller. A missing token is a deployment gap, not a bad bump. The script prints a warning and exits 0, so the release is not turned red. The pins stay where they are, and a later `workflow_dispatch` run moves them. If one repository cannot be read, parsed or written, the run exits 1 and names it.
+
+### Running it by hand
+
+```bash
+PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> --dry-run
+PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit>
+```
+
+`--dry-run` lists what would change and writes nothing. `PIN_ORIGIN` overrides `https://api.github.com` for a local or fake-server run. Exit codes: 0 every caller is at the target, 1 at least one caller failed, 2 the invocation has no usable target.
 
 ## Authentication: npm Trusted Publishing (OIDC)
 
