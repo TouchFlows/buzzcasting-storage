@@ -55,8 +55,7 @@ if [ "$sha" != "$target" ]; then
 fi
 
 # The tag's commit must carry a package.json whose version is the tag, so a
-# stray tag cannot be the release target. Each fault gets its own label: a fetch
-# error, a missing file, a file with no version, and a version that differs.
+# stray tag cannot be the release target.
 version="${tag#v}"
 if ! git fetch --quiet "$remote" "refs/tags/$tag" 2>/dev/null; then
 	echo "check-release-target: fetch-failed: cannot get tag $tag from $remote" >&2
@@ -68,7 +67,7 @@ if ! pkg_text=$(git show "$sha:package.json" 2>/dev/null); then
 fi
 pkg_version=$(printf '%s\n' "$pkg_text" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 if [ -z "$pkg_version" ]; then
-	echo "check-release-target: no-version: $sha has package.json with no version" >&2
+	echo "check-release-target: no-version: $sha has a package.json with no version" >&2
 	exit 1
 fi
 if [ "$pkg_version" != "$version" ]; then

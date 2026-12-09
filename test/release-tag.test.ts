@@ -340,6 +340,13 @@ describe("check release target", () => {
 	// package.json whose version is the tag.
 	it("refuses a tag whose commit does not match the tag version", () => {
 		const repo = repository();
+		// The repository's own package.json is pretty-printed, so the version must
+		// be read from that shape and not only from one-line JSON.
+		writeFileSync(
+			join(repo.work, "package.json"),
+			`${JSON.stringify({ name: "release-tag-test", version: "1.0.0" }, null, "\t")}\n`,
+		);
+		repo.git("commit", "-q", "-am", "pretty-print package.json");
 		repo.git("tag", "v1.0.1");
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.1");
 		const head = repo.git("rev-parse", "HEAD").trim();
@@ -381,7 +388,7 @@ describe("check release target", () => {
 
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("no-version: ");
-		expect(result.stderr).toContain("has package.json with no version");
+		expect(result.stderr).toContain("has a package.json with no version");
 		expect(result.stderr).not.toContain("version-mismatch");
 	});
 
