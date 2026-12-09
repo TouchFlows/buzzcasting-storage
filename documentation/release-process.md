@@ -49,8 +49,12 @@ PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit>
 A dry run from GitHub needs the workflow on `main`:
 
 ```bash
+# The dispatch only accepts the newest plain vX.Y.Z release commit.
+git fetch --tags origin
+tag=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+target=$(git rev-parse "$tag^{commit}")
 gh workflow run bump-pins.yml --repo TouchFlows/buzzcasting-storage --ref main \
-  -f target=<40-hex-release-commit> -f dry_run=true
+  -f target="$target" -f dry_run=true
 ```
 
 `--dry-run` lists what would change and writes nothing. `PIN_ORIGIN` overrides `https://api.github.com` for a local or fake-server run. Exit codes: 0 every caller is at the target, 1 at least one caller failed, 2 the invocation has no usable target.
