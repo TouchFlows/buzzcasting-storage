@@ -27,7 +27,7 @@ A caller pins the shared scan, the guard and the watchdog to one commit. `script
 - leaves a caller already at that commit alone and reports it as `current`;
 - commits all changed files as one commit per repository through the Git Data API (`tree` → `commit` → `ref` update), without a force-push.
 
-The job does not run on a prerelease or on a tag that does not match `package.json`; a mismatch fails the run instead of moving the pins. A `workflow_dispatch` run takes an explicit `target` commit and skips the tag check.
+The job does not run on a prerelease or on a tag that does not match `package.json`; a mismatch fails the run instead of moving the pins. A `workflow_dispatch` run takes an explicit `target` commit, skips the tag check, and can set `dry_run` to list the changes without writing to any caller.
 
 `secret-scan.yml` is the one required pin: a caller without it is an error. `guard-pin.yml` and `scheduled-run-watch.yml` are bumped when the caller carries them. The guard treats them the same way: it checks every pinned workflow that is present.
 
@@ -44,6 +44,13 @@ The job needs a fine-grained `PIN_TOKEN` with `Contents: read and write` and `Wo
 ```bash
 PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit> --dry-run
 PIN_TOKEN=... node scripts/bump-guard-pins.mjs --target <40-hex-release-commit>
+```
+
+A dry run from GitHub needs the workflow on `main`:
+
+```bash
+gh workflow run bump-pins.yml --repo TouchFlows/buzzcasting-storage --ref main \
+  -f target=<40-hex-release-commit> -f dry_run=true
 ```
 
 `--dry-run` lists what would change and writes nothing. `PIN_ORIGIN` overrides `https://api.github.com` for a local or fake-server run. Exit codes: 0 every caller is at the target, 1 at least one caller failed, 2 the invocation has no usable target.

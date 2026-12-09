@@ -19,6 +19,11 @@ on:
       target:
         description: 40-character commit to pin every caller to (a release tag's commit).
         required: true
+      dry_run:
+        description: List the changes without writing to any caller.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -59,7 +64,13 @@ jobs:
 
       - name: Bump every caller to the release commit
         if: github.event_name == 'workflow_dispatch' || steps.release.outputs.release == 'true'
-        run: node scripts/bump-guard-pins.mjs --target "$PIN_TARGET"
+        run: |
+          args=(--target "$PIN_TARGET")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          node scripts/bump-guard-pins.mjs "${args[@]}"
         env:
           PIN_TARGET: ${{ inputs.target || github.sha }}
           PIN_TOKEN: ${{ secrets.PIN_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}

@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -339,5 +340,18 @@ describe("fan-out against a fake GitHub server", () => {
 		} finally {
 			server.close();
 		}
+	});
+});
+
+// A dispatch is the only way to run the fan-out by hand, so the dry_run input
+// must actually reach the script; a test run must not write to the callers.
+describe("bump workflow", () => {
+	const workflowText = readFileSync(join(__dirname, "..", ".github", "workflows", "bump-pins.yml"), "utf8");
+
+	it("offers a dry_run input that passes --dry-run", () => {
+		expect(workflowText).toContain("dry_run:");
+		expect(workflowText).toContain("default: false");
+		expect(workflowText).toContain("inputs.dry_run");
+		expect(workflowText).toContain("--dry-run");
 	});
 });
