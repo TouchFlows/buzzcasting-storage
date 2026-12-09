@@ -57,9 +57,13 @@ fi
 # The tag's commit must carry a package.json whose version is the tag, so a
 # stray tag cannot be the release target.
 version="${tag#v}"
-if ! git fetch --quiet "$remote" "refs/tags/$tag" 2>/dev/null; then
-	echo "check-release-target: fetch-failed: cannot get tag $tag from $remote" >&2
-	exit 2
+# The clone may already hold the commit; only a missing one costs a fetch, and
+# a network fault must not refuse a tag that is already here.
+if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+	if ! git fetch --quiet "$remote" "refs/tags/$tag" 2>/dev/null; then
+		echo "check-release-target: fetch-failed: cannot get tag $tag from $remote" >&2
+		exit 2
+	fi
 fi
 if ! pkg_text=$(git show "$sha:package.json" 2>/dev/null); then
 	echo "check-release-target: no-package-json: $sha has no package.json" >&2

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -392,39 +392,62 @@ describe("check release target", () => {
 		expect(result.stderr).not.toContain("version-mismatch");
 	});
 
-	// The tag list can be read while the fetch of the tag fails - a network fault
-	// at the second call. A stub git that refuses only `fetch` reaches that
-	// branch, and the message must name the fetch, not the version.
-	it("names a failed tag fetch", () => {
-		const repo = repository();
-		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
-		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
-		const head = repo.git("rev-parse", "HEAD").trim();
-
-		// Resolve the real git before the stub dir goes on PATH.
+	// A stub git on PATH that refuses `fetch` and records each attempt, so a test
+	// can tell a fetch that was needed from one that was skipped.
+	function stubGitEnv() {
 		const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-		const stub = mkdtempSync(join(tmpdir(), "git-stub-"));
+		const dir = mkdtempSync(join(tmpdir(), "git-stub-"));
+		const log = join(dir, "fetch.log");
 		writeFileSync(
-			join(stub, "git"),
+			join(dir, "git"),
 			[
 				"#!/usr/bin/env bash",
-				"[ \"$1\" = fetch ] && { echo 'stub: no network' >&2; exit 1; }",
+				"if [ \"$1\" = fetch ]; then",
+				"\techo fetch >> \"$STUB_LOG\"",
+				"\techo 'stub: no network' >&2",
+				"\texit 1",
+				"fi",
 				"exec \"$REAL_GIT\" \"$@\"",
 				"",
 			].join("\n"),
 			{ mode: 0o755 },
 		);
+		const env = { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, REAL_GIT: realGit, STUB_LOG: log };
+		return { env, log };
+	}
 
-		const result = checkTarget(repo.remote, head, repo.work, {
-			...process.env,
-			PATH: `${stub}:${process.env.PATH ?? ""}`,
-			REAL_GIT: realGit,
-		});
+	// A clone with no objects must fetch the tag, and a network fault there has
+	// to name the fetch rather than the version.
+	it("names a failed tag fetch", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+		const empty = mkdtempSync(join(tmpdir(), "release-tag-empty-"));
+		execFileSync("git", ["init", "-q", empty]);
+		const { env, log } = stubGitEnv();
+
+		const result = checkTarget(repo.remote, head, empty, env);
 
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("fetch-failed: ");
 		expect(result.stderr).toContain("cannot get tag v1.0.0 from");
 		expect(result.stderr).not.toContain("version-mismatch");
-		expect(result.stderr).not.toContain("no-package-json");
+		expect(readFileSync(log, "utf8")).toContain("fetch");
+	});
+
+	// The commit is already here, so a broken network must not refuse the tag.
+	it("does not fetch a tag whose commit is already in the clone", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+		const { env, log } = stubGitEnv();
+
+		const result = checkTarget(repo.remote, head, repo.work, env);
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("is v1.0.0");
+		expect(existsSync(log)).toBe(false);
 	});
 });
