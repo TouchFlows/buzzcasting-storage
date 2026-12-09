@@ -367,6 +367,24 @@ describe("check release target", () => {
 		expect(result.stderr).not.toContain("version-mismatch");
 	});
 
+	// An empty version is not a mismatch: the file has no version at all, and the
+	// message must not report a version of ''.
+	it("refuses a tag whose package.json has no version", () => {
+		const repo = repository();
+		writeFileSync(join(repo.work, "package.json"), `${JSON.stringify({ name: "release-tag-test" })}\n`);
+		repo.git("commit", "-q", "-am", "remove the version");
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+
+		const result = checkTarget(repo.remote, head, repo.work);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("no-version: ");
+		expect(result.stderr).toContain("has package.json with no version");
+		expect(result.stderr).not.toContain("version-mismatch");
+	});
+
 	// The tag list can be read while the fetch of the tag fails - a network fault
 	// at the second call. A stub git that refuses only `fetch` reaches that
 	// branch, and the message must name the fetch, not the version.
