@@ -392,6 +392,24 @@ describe("check release target", () => {
 		expect(result.stderr).not.toContain("no-package-json");
 	});
 
+	// A partial clone can hold the commit but miss the tree object; that is a
+	// missing object, not a missing path.
+	it("names a missing tree", () => {
+		const repo = repository();
+		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
+		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
+		const head = repo.git("rev-parse", "HEAD").trim();
+		const tree = repo.git("rev-parse", `${head}^{tree}`).trim();
+		const remove = (sha: string) =>
+			rmSync(join(repo.work, ".git", "objects", sha.slice(0, 2), sha.slice(2)), { force: true });
+		remove(tree);
+		const result = checkTarget(repo.remote, head, repo.work);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("package-json-missing: ");
+		expect(result.stderr).toContain("has no package.json object");
+		expect(result.stderr).not.toContain("no-package-json");
+	});
+
 	// An empty version is not a mismatch: the file has no version at all, and the
 	// message must not report a version of ''.
 	it("refuses a tag whose package.json has no version", () => {

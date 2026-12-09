@@ -65,6 +65,12 @@ if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
 		exit 2
 	fi
 fi
+# A partial clone can hold the commit but miss the tree object; without this
+# check the ls-tree read would call that a missing package.json path.
+if ! git cat-file -e "$sha^{tree}" 2>/dev/null; then
+	echo "check-release-target: package-json-missing: $sha has no package.json object" >&2
+	exit 1
+fi
 if ! git ls-tree "$sha" -- package.json 2>/dev/null | grep -q .; then
 	echo "check-release-target: no-package-json: $sha has no package.json" >&2
 	exit 1
