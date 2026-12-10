@@ -366,8 +366,20 @@ export class BuzzcastingStorageManager {
 		// One-off sweep at startup: trim caches that were filled before the
 		// per-widget cap existed, and whatever accumulated while this tab was
 		// closed. Pruning also runs at the end of every setMessages; this only
-		// catches the backlog, so it is fire-and-forget.
-		void this.sm?.pruneMessages();
+		// catches the backlog, so it is fire-and-forget. A failure is logged
+		// here: nothing awaits this call, so it would otherwise surface as an
+		// unhandled rejection.
+		this.sm?.pruneMessages().catch((error: any) => {
+			log(2, [
+				"%cprune%c %cstorage%c %cmessages",
+				CSS.KO,
+				CSS.NONE,
+				CSS.STORAGE,
+				CSS.NONE,
+				CSS.MESSAGES,
+				error?.message,
+			]);
+		});
 	};
 
 	public broadcastMessage = (eventName: string, detail: any) => {

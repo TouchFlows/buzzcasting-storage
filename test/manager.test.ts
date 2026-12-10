@@ -1,7 +1,14 @@
 import type { IStorageOptions } from "buzzcasting-utils";
-import { API } from "buzzcasting-utils";
+import { API, log } from "buzzcasting-utils";
 import { describe, expect, it, vi } from "vitest";
 import { BuzzcastingStorageManager } from "../src/manager";
+
+// The logger is the only way to see that a failed sweep was handled, so it is
+// stubbed. Every other export stays real.
+vi.mock("buzzcasting-utils", async (importOriginal) => ({
+	...(await importOriginal<typeof import("buzzcasting-utils")>()),
+	log: vi.fn(),
+}));
 
 function makeManager(): BuzzcastingStorageManager {
 	const options: IStorageOptions = {
@@ -89,5 +96,25 @@ describe("buzzcastingStorageManager.startBroadcastListener", () => {
 
 		expect(prune).toHaveBeenCalledTimes(1);
 		expect(prune).toHaveBeenCalledWith();
+	});
+
+	it("logs a failed sweep instead of leaving the rejection unhandled", async () => {
+		const manager = makeManager();
+		const prune = vi.fn(async () => {
+			throw new Error("quota exceeded");
+		});
+		(manager as any).sm = { pruneMessages: prune };
+		const logged = vi.mocked(log);
+		logged.mockClear();
+
+		manager.startBroadcastListener();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(prune).toHaveBeenCalledTimes(1);
+		expect(logged).toHaveBeenCalledWith(
+			2,
+			expect.arrayContaining(["quota exceeded"]),
+		);
 	});
 });
