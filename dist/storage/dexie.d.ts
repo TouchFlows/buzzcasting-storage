@@ -40,6 +40,25 @@ export default class DexieClient {
      */
     cleanMessages: () => Promise<number>;
     /**
+     * Cap the cached topics per widget and reap unreferenced messages.
+     *
+     * Without a widget this sweeps every widget; that is the startup sweep for
+     * caches filled before the cap existed. `setMessages` calls it with the widget
+     * it just wrote.
+     *
+     * Errors are logged and swallowed so a failed prune cannot fail the write
+     * that triggered it.
+     * @returns number of topics rows deleted
+     */
+    pruneMessages: (widgetId?: string) => Promise<number>;
+    /**
+     * Trim one widget's topics to its newest TOPICS_PER_WIDGET rows, then delete
+     * the `messages` rows no topics row references any more. A messages row is
+     * shared by every widget that received the message, so it can only be reaped
+     * once its last topics row is gone.
+     */
+    private pruneWidgetTopics;
+    /**
      * Retrieve Messages Data
      * @param query IQuery
      * @returns IResponse

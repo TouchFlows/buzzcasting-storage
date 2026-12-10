@@ -3,7 +3,7 @@ import p from "ndjson-readablestream";
 import m from "dexie";
 import { get as h, set as g } from "idb-keyval";
 // package.json
-var _ = "4.1.0", v = class {
+var _ = "4.2.4", v = class {
 	options;
 	url;
 	constructor(e) {
@@ -445,7 +445,7 @@ var _ = "4.1.0", v = class {
 			data: []
 		}));
 	}
-}, y = class {
+}, y = 50, b = class {
 	db;
 	subscribers = [];
 	options;
@@ -742,6 +742,39 @@ var _ = "4.1.0", v = class {
 		let n = Date.now() / 1e3;
 		return await this.db.table(e.TOPICS).orderBy("expires").filter((e) => e.expires < n).delete().catch((e) => (console.error("%cstorage%c %cclean", t.STORAGE, t.NONE, t.MESSAGES, e.message), 0)), await this.db.table(e.MESSAGES).orderBy("expires").filter((e) => e.expires < n).delete().catch((e) => (console.error("%clean%c %cstorage%c %cmessages", t.OK, t.NONE, t.STORAGE, t.NONE, t.MESSAGES, e.message), 0));
 	};
+	pruneMessages = async (n) => {
+		try {
+			let r = n ? [n] : await this.db.table(e.TOPICS).orderBy("widget_id").uniqueKeys(), i = 0;
+			for (let e of r) i += await this.pruneWidgetTopics(e);
+			return i > 0 && l(3, [
+				"%cprune%c %cstorage%c %cmessages",
+				t.OK,
+				t.NONE,
+				t.STORAGE,
+				t.NONE,
+				t.MESSAGES,
+				`${i} topics deleted`
+			]), i;
+		} catch (e) {
+			return l(2, [
+				"%cprune%c %cstorage%c %cmessages",
+				t.KO,
+				t.NONE,
+				t.STORAGE,
+				t.NONE,
+				t.MESSAGES,
+				n,
+				e.message
+			]), 0;
+		}
+	};
+	pruneWidgetTopics = async (t) => {
+		let n = await this.db.table(e.TOPICS).where("widget_id").equals(t).toArray();
+		if (n.length <= y) return 0;
+		let r = n.sort((e, t) => t.utc - e.utc || `${t.message_id}`.localeCompare(`${e.message_id}`)).slice(y);
+		for (let t of r) await this.db.table(e.TOPICS).delete([t.widget_id, t.message_id]), await this.db.table(e.TOPICS).where("message_id").equals(t.message_id).count() === 0 && await this.db.table(e.MESSAGES).delete(t.message_id);
+		return r.length;
+	};
 	getMessages = async (n) => {
 		if (n.widget === "") return l(3, [
 			"%cget%c %cstorage%c %cmessages",
@@ -892,7 +925,7 @@ var _ = "4.1.0", v = class {
 					});
 				}));
 			}
-		})), a === 0 ? 201 : 400;
+		})), await this.pruneMessages(n.widget), a === 0 ? 201 : 400;
 	};
 	getSeries = async (n) => {
 		if (n.widget === "") return l(3, [
@@ -1257,7 +1290,7 @@ var _ = "4.1.0", v = class {
 		message: `Image ${r.data.id} save error: ${e.message}`,
 		success: !1
 	}));
-}, b = class {
+}, x = class {
 	subscribers = [];
 	options;
 	constructor(e) {
@@ -1308,6 +1341,7 @@ var _ = "4.1.0", v = class {
 		return delete r.success, delete r.message, await g(i, r).then(() => 201).catch((r) => (console.error("%cstorage", t.STORAGE, e.MESSAGES, n, r.message), 400));
 	};
 	cleanMessages = async (e) => (console.log("cleanMessages not implemented for ", this.options.storage), await new Promise((e) => e(0)));
+	pruneMessages = async (e) => (console.debug(`pruneMessages not implemented for ${this.options.storage}`), 0);
 	hideMessage = async (e, t) => {
 		console.debug(`hideMessage ${e} ${t} not implemented for ${this.options.storage}`);
 	};
@@ -1477,7 +1511,7 @@ var _ = "4.1.0", v = class {
 		message: `Image ${e.id} saved`,
 		success: !1
 	});
-}, x = class {
+}, S = class {
 	subscribers = [];
 	options;
 	constructor(e) {
@@ -1549,6 +1583,7 @@ var _ = "4.1.0", v = class {
 		}
 	};
 	cleanMessages = async (e) => (console.log("cleanMessages not implemented for ", this.options.storage), await new Promise((e) => e(0)));
+	pruneMessages = async (e) => (console.debug(`pruneMessages not implemented for ${this.options.storage}`), 0);
 	hideMessage = async (e, t) => {
 		console.debug(`hideMessage ${e} ${t} not implemented for ${this.options.storage}`);
 	};
@@ -1761,16 +1796,16 @@ var _ = "4.1.0", v = class {
 	});
 };
 // src/storage/factory.ts
-function S(e) {
+function C(e) {
 	switch (e.storage) {
-		case i.DEXIE: return new y(e);
-		case i.KEYVAL: return new b(e);
-		case i.WINDOW: return new x(e);
+		case i.DEXIE: return new b(e);
+		case i.KEYVAL: return new x(e);
+		case i.WINDOW: return new S(e);
 		default: return null;
 	}
 }
 // src/manager/index.ts
-var C = class {
+var w = class {
 	sm;
 	api;
 	bc;
@@ -1783,7 +1818,7 @@ var C = class {
 			e.presentation,
 			n.VERSION,
 			_
-		]), this.options = e, this.bc = new BroadcastChannel(this.options.presentation), this.api = new v(e), this.sm = S(e);
+		]), this.options = e, this.bc = new BroadcastChannel(this.options.presentation), this.api = new v(e), this.sm = C(e);
 	}
 	addSubscriber(e) {
 		this.subscribers[e.widget] = e;
@@ -1945,7 +1980,7 @@ var C = class {
 		}, this.bc.postMessage({
 			event: n.STORAGE_INIT,
 			data: {}
-		}));
+		})), this.sm?.pruneMessages();
 	};
 	broadcastMessage = (e, t) => {
 		this.bc && this.bc.postMessage({
@@ -2124,10 +2159,10 @@ var C = class {
 	getHash = async (e, t) => await this.sm?.getHash(t);
 	setHash = async (e, t) => await this.sm?.setHash(t) ?? 400;
 	clearHash = async () => await this.sm?.clearHash() ?? 400;
-}, w = class {
+}, T = class {
 	sm;
 	constructor(e) {
-		this.sm = S(e);
+		this.sm = C(e);
 	}
 	getCloud = async (n) => n.type === e.CLOUD ? await this.sm?.getCloud(n) : (console.warn("%cget%c %cstorage%c %ccloud", t.KO, t.NONE, t.STORAGE, t.NONE, t.CLOUD, n.widget, "wrong method call for getCloud, type used is", n.type), {
 		data: null,
@@ -2144,7 +2179,7 @@ var C = class {
 		message: `'wrong method call for getSeries, type used is ${n.type}`,
 		success: !1
 	});
-}, T = class {
+}, E = class {
 	storageReader;
 	broadcastChannel;
 	element;
@@ -2155,7 +2190,7 @@ var C = class {
 		let r = { ...e.dataset };
 		delete r.hmr;
 		let i = window.__bc.opts;
-		r.presentation = i?.presentation ?? `${n} not found`, this.query = r, o(e), this.storageReader = new w(i), this.broadcastChannel = new BroadcastChannel(r.presentation), this.broadcastListener();
+		r.presentation = i?.presentation ?? `${n} not found`, this.query = r, o(e), this.storageReader = new T(i), this.broadcastChannel = new BroadcastChannel(r.presentation), this.broadcastListener();
 	}
 	addCallbackListener(e) {
 		this.callbacks.push(e);
@@ -2332,4 +2367,4 @@ var C = class {
 		this.unsubscribe(), this.broadcastChannel.close();
 	}
 };
-export { C as BuzzcastingStorageManager, w as BuzzcastingStorageReader, T as Widget };
+export { w as BuzzcastingStorageManager, T as BuzzcastingStorageReader, E as Widget };

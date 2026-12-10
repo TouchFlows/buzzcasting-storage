@@ -33,6 +33,7 @@ export default class KeyvalClient {
      */
     setMessages: (query: IQuery, data: any) => Promise<number>;
     cleanMessages: (_retentionDuration: number) => Promise<number>;
+    pruneMessages: (_widgetId?: string) => Promise<number>;
     hideMessage: (id: string, visible: number) => Promise<void>;
     approveMessage: (id: string, approved: number) => Promise<void>;
     getDashboard: (query: IQuery) => Promise<IResponse>;

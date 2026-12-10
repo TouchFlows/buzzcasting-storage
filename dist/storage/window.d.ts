@@ -33,6 +33,7 @@ export default class WindowClient {
      */
     setMessages: (query: IQuery, data: any) => Promise<201 | 400>;
     cleanMessages: (_retentionDuration: number) => Promise<number>;
+    pruneMessages: (_widgetId?: string) => Promise<number>;
     hideMessage: (id: string, visible: number) => Promise<void>;
     approveMessage: (id: string, approved: number) => Promise<void>;
     bulk: (table: string, queries: IQuery[]) => Promise<number | undefined>;
