@@ -1980,7 +1980,17 @@ var w = class {
 		}, this.bc.postMessage({
 			event: n.STORAGE_INIT,
 			data: {}
-		})), this.sm?.pruneMessages();
+		})), this.sm?.pruneMessages().catch((e) => {
+			l(2, [
+				"%cprune%c %cstorage%c %cmessages",
+				t.KO,
+				t.NONE,
+				t.STORAGE,
+				t.NONE,
+				t.MESSAGES,
+				e?.message
+			]);
+		});
 	};
 	broadcastMessage = (e, t) => {
 		this.bc && this.bc.postMessage({
