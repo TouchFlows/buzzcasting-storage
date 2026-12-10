@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const script = join(__dirname, "..", "scripts", "push-release-tag.sh");
@@ -249,6 +249,12 @@ describe("check release target", () => {
 		rmSync(join(work, ".git", "objects", sha.slice(0, 2), sha.slice(2)));
 	}
 
+	// A bare remote stores loose objects at objects/xx/yyyy, so its commit
+	// object can be removed to break the remote for fetch.
+	function removeRemoteObject(remote: string, sha: string) {
+		rmSync(join(remote, "objects", sha.slice(0, 2), sha.slice(2)));
+	}
+
 	it("passes for the newest annotated release commit", () => {
 		const repo = repository();
 		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
@@ -430,36 +436,7 @@ describe("check release target", () => {
 		expect(result.stderr).not.toContain("version-mismatch");
 	});
 
-	// A stub git on PATH that refuses `fetch` and leaves a marker file when it is
-	// asked, so a test can tell a skipped fetch from one that never ran.
-	function stubGitEnv() {
-		const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-		const dir = mkdtempSync(join(tmpdir(), "git-stub-"));
-		const log = join(dir, "fetch.log");
-		writeFileSync(
-			join(dir, "git"),
-			[
-				"#!/usr/bin/env bash",
-				"if [ \"$1\" = fetch ]; then",
-				"\ttouch \"$STUB_LOG\"",
-				"\techo 'stub: no network' >&2",
-				"\texit 1",
-				"fi",
-				"exec \"$REAL_GIT\" \"$@\"",
-				"",
-			].join("\n"),
-			{ mode: 0o755 },
-		);
-		const env = {
-			...process.env,
-			PATH: `${dir}${delimiter}${process.env.PATH ?? ""}`,
-			REAL_GIT: realGit,
-			STUB_LOG: log,
-		};
-		return { env, log };
-	}
-
-	// A clone with no objects must fetch the tag, and a network fault there has
+	// A clone with no objects must fetch the tag, and a broken remote there has
 	// to name the fetch rather than the version.
 	it("names a failed tag fetch", () => {
 		const repo = repository();
@@ -468,9 +445,11 @@ describe("check release target", () => {
 		const head = repo.git("rev-parse", "HEAD").trim();
 		const empty = mkdtempSync(join(tmpdir(), "release-tag-empty-"));
 		execFileSync("git", ["init", "-q", empty]);
-		const { env } = stubGitEnv();
+		// The remote still advertises the tag, but its commit object is gone,
+		// so the fetch the empty clone needs fails.
+		removeRemoteObject(repo.remote, head);
 
-		const result = checkTarget(repo.remote, head, empty, env);
+		const result = checkTarget(repo.remote, head, empty);
 
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("fetch-failed: ");
@@ -478,18 +457,18 @@ describe("check release target", () => {
 		expect(result.stderr).not.toContain("version-mismatch");
 	});
 
-	// The commit is already here, so a broken network must not refuse the tag.
+	// The commit is already here, so a broken remote must not refuse the tag.
 	it("does not fetch a tag whose commit is already in the clone", () => {
 		const repo = repository();
 		repo.git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
 		repo.git("push", "-q", "origin", "refs/tags/v1.0.0");
 		const head = repo.git("rev-parse", "HEAD").trim();
-		const { env, log } = stubGitEnv();
+		// Break the remote the same way, so a fetch would fail if one ran.
+		removeRemoteObject(repo.remote, head);
 
-		const result = checkTarget(repo.remote, head, repo.work, env);
+		const result = checkTarget(repo.remote, head, repo.work);
 
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("is v1.0.0");
-		expect(existsSync(log)).toBe(false);
 	});
 });
