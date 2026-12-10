@@ -37,41 +37,45 @@
  * or `buzzcasting-production-assets --www <slug>` in a www-only tenant.
  * Exit: 0 ready to publish, 1 something would 404 once deployed.
  */
-import { readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 
-const WWW = 'www'
-const DIST = 'dist'
-const DEV = 'http://localhost:3333/build/buzzcasting-app.'
-const PROD = '/storage/buzzcasting/buzzcasting-app.'
+const WWW = "www";
+const DIST = "dist";
+const DEV = "http://localhost:3333/build/buzzcasting-app.";
+const PROD = "/storage/buzzcasting/buzzcasting-app.";
 
 /** Anything that would ship a dead or local-only reference to the app bundle. */
 export const FORBIDDEN = [
-	'localhost:3333/build/buzzcasting-app',
-	'cdn.buzzcasting.net/components/buzzcasting',
-	'cdn.buzzcasting.net/buzzcasting/app',
-	'cdn.buzzcasting.net/components/app/test/',
-	'cdn.buzzcasting.net/components/common/test/',
-	'cdn.buzzcasting.net/components/presentation/test/',
-	'cdn.buzzcasting.net/components/animate.css',
-]
+	"localhost:3333/build/buzzcasting-app",
+	"cdn.buzzcasting.net/components/buzzcasting",
+	"cdn.buzzcasting.net/buzzcasting/app",
+	"cdn.buzzcasting.net/components/app/test/",
+	"cdn.buzzcasting.net/components/common/test/",
+	"cdn.buzzcasting.net/components/presentation/test/",
+	"cdn.buzzcasting.net/components/animate.css",
+];
 
 function isFile(path) {
 	try {
-		return statSync(path).isFile()
+		return statSync(path).isFile();
 	} catch {
-		return false
+		return false;
 	}
 }
 
 function htmlFiles(dir, out = []) {
 	for (const entry of readdirSync(dir)) {
-		const path = join(dir, entry)
-		if (statSync(path).isDirectory()) htmlFiles(path, out)
-		else if (entry.endsWith('.html')) out.push(path)
+		const path = join(dir, entry);
+		if (statSync(path).isDirectory()) {
+			htmlFiles(path, out);
+		} else if (entry.endsWith(".html")) {
+			out.push(path);
+		}
 	}
-	return out
+	return out;
 }
 
 /**
@@ -82,22 +86,22 @@ function htmlFiles(dir, out = []) {
  * ambiguous, so neither is published silently.
  */
 export function findPublishableBundle(distDir = DIST) {
-	let dirs = []
+	let dirs = [];
 	try {
-		dirs = readdirSync(distDir).filter((entry) => statSync(join(distDir, entry)).isDirectory())
+		dirs = readdirSync(distDir).filter((entry) => statSync(join(distDir, entry)).isDirectory());
 	} catch {
-		return { bundles: [], dirs: [] }
+		return { bundles: [], dirs: [] };
 	}
 
 	const bundles = dirs.filter((dir) => {
 		try {
-			return statSync(join(distDir, dir, `${dir}.esm.js`)).isFile()
+			return statSync(join(distDir, dir, `${dir}.esm.js`)).isFile();
 		} catch {
-			return false
+			return false;
 		}
-	})
+	});
 
-	return { bundles, dirs }
+	return { bundles, dirs };
 }
 
 /**
@@ -110,85 +114,85 @@ export function productionAssets({
 	cwd = process.cwd(),
 	log = console.log,
 	error = console.error,
-	bundle = 'dist',
+	bundle = "dist",
 	slug,
 } = {}) {
-	let failures = 0
+	let failures = 0;
 
-	if (bundle === 'www' && !slug) {
-		error('production-assets: --www needs the tenant slug, e.g. `buzzcasting-production-assets --www ksa-moh`')
-		return { exitCode: 1, rewritten: 0, files: 0 }
+	if (bundle === "www" && !slug) {
+		error("production-assets: --www needs the tenant slug, e.g. `buzzcasting-production-assets --www ksa-moh`");
+		return { exitCode: 1, rewritten: 0, files: 0 };
 	}
 
-	let files = []
+	let files = [];
 	try {
-		files = htmlFiles(join(cwd, WWW))
+		files = htmlFiles(join(cwd, WWW));
 	} catch {
-		files = []
+		files = [];
 	}
 
 	if (files.length === 0) {
-		error(`production-assets: no HTML under ${WWW}/ - run stencil build first`)
-		return { exitCode: 1, rewritten: 0, files: 0 }
+		error(`production-assets: no HTML under ${WWW}/ - run stencil build first`);
+		return { exitCode: 1, rewritten: 0, files: 0 };
 	}
 
-	let rewritten = 0
+	let rewritten = 0;
 	for (const file of files) {
-		const before = readFileSync(file, 'utf8')
-		const after = before.split(DEV).join(PROD)
+		const before = readFileSync(file, "utf8");
+		const after = before.split(DEV).join(PROD);
 		if (after !== before) {
-			writeFileSync(file, after)
-			rewritten++
+			writeFileSync(file, after);
+			rewritten++;
 		}
 
 		for (const bad of FORBIDDEN) {
 			if (after.includes(bad)) {
-				error(`production-assets: ${file} still references ${bad}`)
-				failures++
+				error(`production-assets: ${file} still references ${bad}`);
+				failures++;
 			}
 		}
 	}
 
-	if (bundle === 'www') {
-		const entry = `${slug}.esm.js`
-		const expected = join(cwd, WWW, 'build', entry)
+	if (bundle === "www") {
+		const entry = `${slug}.esm.js`;
+		const expected = join(cwd, WWW, "build", entry);
 
 		if (!isFile(expected)) {
-			error(`production-assets: expected ${WWW}/build/${entry} - run stencil build first`)
-			failures++
+			error(`production-assets: expected ${WWW}/build/${entry} - run stencil build first`);
+			failures++;
 		} else {
-			log(`production-assets: publishable bundle ${WWW}/build/${entry}`)
+			log(`production-assets: publishable bundle ${WWW}/build/${entry}`);
 		}
 
 		// Stencil injects its own loader for the tenant entry, but a page may also name the
 		// bundle by hand. A page that loads another tenant's file finds nothing under this
 		// www/build/ and the widget never boots, so any other name is a deploy failure.
 		for (const file of files) {
-			for (const [, ref] of readFileSync(file, 'utf8').matchAll(/\/build\/([\w.-]+\.esm\.js)/g)) {
+			for (const [, ref] of readFileSync(file, "utf8").matchAll(/\/build\/([\w.-]+\.esm\.js)/g)) {
 				if (ref !== entry) {
-					error(`production-assets: ${file} loads /build/${ref}, not this tenant's /build/${entry}`)
-					failures++
+					error(`production-assets: ${file} loads /build/${ref}, not this tenant's /build/${entry}`);
+					failures++;
 				}
 			}
 		}
 	} else {
-		const { bundles, dirs } = findPublishableBundle(join(cwd, DIST))
+		const { bundles, dirs } = findPublishableBundle(join(cwd, DIST));
 		if (bundles.length !== 1) {
 			error(
-				`production-assets: expected exactly one ${DIST}/<slug>/<slug>.esm.js, found ${bundles.length}` +
-					(dirs.length ? ` (directories: ${dirs.join(', ')})` : ` (no ${DIST}/ - run stencil build first)`),
-			)
-			failures++
+				`production-assets: expected exactly one ${DIST}/<slug>/<slug>.esm.js, found ${bundles.length}${
+					dirs.length ? ` (directories: ${dirs.join(", ")})` : ` (no ${DIST}/ - run stencil build first)`}`,
+			);
+			failures++;
 		} else {
 			log(
 				`production-assets: publishable bundle ${DIST}/${bundles[0]}/${bundles[0]}.esm.js -> /storage/customers/${bundles[0]}/`,
-			)
+			);
 		}
 	}
 
-	log(`production-assets: ${rewritten}/${files.length} file(s) rewritten to ${PROD}...`)
+	log(`production-assets: ${rewritten}/${files.length} file(s) rewritten to ${PROD}...`);
 
-	return { exitCode: failures === 0 ? 0 : 1, rewritten, files: files.length }
+	return { exitCode: failures === 0 ? 0 : 1, rewritten, files: files.length };
 }
 
 /**
@@ -200,16 +204,18 @@ export function productionAssets({
  * passes without checking anything, which is worse than one that fails.
  */
 function invokedDirectly() {
-	if (process.argv[1] === undefined) return false
+	if (process.argv[1] === undefined) {
+		return false;
+	}
 	try {
-		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 	} catch {
-		return false
+		return false;
 	}
 }
 
 if (invokedDirectly()) {
-	const args = process.argv.slice(2)
-	const bundle = args[0] === '--www' ? 'www' : 'dist'
-	process.exit(productionAssets({ bundle, slug: bundle === 'www' ? args[1] : undefined }).exitCode)
+	const args = process.argv.slice(2);
+	const bundle = args[0] === "--www" ? "www" : "dist";
+	process.exit(productionAssets({ bundle, slug: bundle === "www" ? args[1] : undefined }).exitCode);
 }

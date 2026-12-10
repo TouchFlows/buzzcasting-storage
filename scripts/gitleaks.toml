@@ -16,8 +16,9 @@ useDefault = true
 id = "aws-access-key-id"
 description = "AWS access key ID"
 regex = '''(AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[A-Z0-9]{16}'''
+
 [rules.allowlist]
-regexes = ['''AKIAIOSFODNN7EXAMPLE''']
+regexes = [ '''AKIAIOSFODNN7EXAMPLE''' ]
 
 [[rules]]
 id = "github-classic-pat"

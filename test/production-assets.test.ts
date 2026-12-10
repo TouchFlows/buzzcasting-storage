@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The bin is plain ESM so it runs from a published package without a build step.
 // @ts-expect-error - no type declarations for the bin script
-import { FORBIDDEN, findPublishableBundle, productionAssets } from "../bin/production-assets.mjs";
+import { findPublishableBundle, FORBIDDEN, productionAssets } from "../bin/production-assets.mjs";
 
 const roots: string[] = [];
 
@@ -31,7 +31,9 @@ function makeWwwRepo({ html, bundle = true }: { html: string; bundle?: boolean }
 	roots.push(root);
 	mkdirSync(join(root, "www", "build"), { recursive: true });
 	writeFileSync(join(root, "www", "index.html"), html);
-	if (bundle) writeFileSync(join(root, "www", "build", "ksa-moh.esm.js"), "export{}");
+	if (bundle) {
+		writeFileSync(join(root, "www", "build", "ksa-moh.esm.js"), "export{}");
+	}
 	return root;
 }
 
@@ -50,27 +52,29 @@ function runWww(root: string, slug: string | undefined) {
 }
 
 afterEach(() => {
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0)) {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 describe("productionAssets", () => {
 	it("points the built page at the deployed app bundle and reports what it published", () => {
 		const root = makeRepo({
-			html: '<script type="module" src="http://localhost:3333/build/buzzcasting-app.esm.js"></script>',
+			html: "<script type=\"module\" src=\"http://localhost:3333/build/buzzcasting-app.esm.js\"></script>",
 		});
 
 		const result = run(root);
 
 		expect(result.exitCode).toBe(0);
 		expect(readFileSync(join(root, "www", "index.html"), "utf8")).toContain(
-			'src="/storage/buzzcasting/buzzcasting-app.esm.js"',
+			"src=\"/storage/buzzcasting/buzzcasting-app.esm.js\"",
 		);
 		expect(result.logged).toContain("dist/axa/axa.esm.js -> /storage/customers/axa/");
 	});
 
 	it("is idempotent: a second run rewrites nothing", () => {
 		const root = makeRepo({
-			html: '<link rel="stylesheet" href="http://localhost:3333/build/buzzcasting-app.css">',
+			html: "<link rel=\"stylesheet\" href=\"http://localhost:3333/build/buzzcasting-app.css\">",
 		});
 
 		expect(run(root).rewritten).toBe(1);
@@ -80,7 +84,7 @@ describe("productionAssets", () => {
 	});
 
 	it("leaves an unrelated localhost URL alone", () => {
-		const root = makeRepo({ html: '<a href="http://localhost:4000/other">local</a>' });
+		const root = makeRepo({ html: "<a href=\"http://localhost:4000/other\">local</a>" });
 
 		const result = run(root);
 
@@ -107,7 +111,7 @@ describe("productionAssets", () => {
 	});
 
 	it("www mode passes when the built page loads its own tenant bundle", () => {
-		const root = makeWwwRepo({ html: '<script type="module" src="/build/ksa-moh.esm.js"></script>' });
+		const root = makeWwwRepo({ html: "<script type=\"module\" src=\"/build/ksa-moh.esm.js\"></script>" });
 
 		const result = runWww(root, "ksa-moh");
 
@@ -117,14 +121,14 @@ describe("productionAssets", () => {
 
 	it("www mode still rewrites the dev app URL", () => {
 		const root = makeWwwRepo({
-			html: '<script type="module" src="http://localhost:3333/build/buzzcasting-app.esm.js"></script>',
+			html: "<script type=\"module\" src=\"http://localhost:3333/build/buzzcasting-app.esm.js\"></script>",
 		});
 
 		expect(runWww(root, "ksa-moh").rewritten).toBe(1);
 	});
 
 	it("www mode fails when the page loads another tenant's bundle", () => {
-		const root = makeWwwRepo({ html: '<script type="module" src="/build/axagroup.esm.js"></script>' });
+		const root = makeWwwRepo({ html: "<script type=\"module\" src=\"/build/axagroup.esm.js\"></script>" });
 
 		const result = runWww(root, "ksa-moh");
 
@@ -191,7 +195,7 @@ describe("the bin, run the way a tenant's postbuild runs it", () => {
 	});
 
 	it("takes www mode and the tenant slug from argv", () => {
-		const root = makeWwwRepo({ html: '<script type="module" src="/build/ksa-moh.esm.js"></script>' });
+		const root = makeWwwRepo({ html: "<script type=\"module\" src=\"/build/ksa-moh.esm.js\"></script>" });
 
 		const run1 = spawnSync(process.execPath, [bin, "--www", "ksa-moh"], { cwd: root, encoding: "utf8" });
 

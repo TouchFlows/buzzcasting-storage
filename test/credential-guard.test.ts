@@ -51,7 +51,9 @@ function workspace(withToken: boolean): { root: string; repo: string } {
 }
 
 afterAll(() => {
-	for (const root of workspaces) rmSync(root, { recursive: true, force: true });
+	for (const root of workspaces) {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 // The guard and the hook are bash scripts. On the Windows runner they cannot
