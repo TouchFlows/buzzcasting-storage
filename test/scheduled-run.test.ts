@@ -64,6 +64,24 @@ describe("scheduled run check", () => {
 		expect(result.stderr).toContain("no schedule-triggered run at all");
 	});
 
+	// Regression: the 18:47Z watch for 2026-12-21 was delayed to 01:01Z on
+	// 2026-12-22, before the 06:17Z slot opened. It must judge yesterday's slot.
+	it("judges the previous day's slot when it runs before today's slot opens", () => {
+		const result = check(stubGh([{ created_at: "2026-12-21T07:02:00Z", conclusion: "success" }]), "2026-12-22T01:01:00Z");
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("ran for the 06:17Z slot");
+		expect(result.stderr).not.toContain("Broken pipe");
+	});
+
+	it("fails after midnight when the previous day's slot produced no run", () => {
+		const result = check(stubGh([{ created_at: "2026-12-20T06:20:00Z", conclusion: "success" }]), "2026-12-22T01:01:00Z");
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("has no schedule-triggered run since 2026-12-21T06:17:00.000Z");
+		expect(result.stderr).not.toContain("Broken pipe");
+	});
+
 	// Judging before the window closes would flag every ordinary run as missing.
 	it("refuses to judge while the window is still open", () => {
 		const result = check(stubGh([{ created_at: "2026-11-30T08:00:00Z", conclusion: "success" }]), "2026-11-30T12:00:00Z");

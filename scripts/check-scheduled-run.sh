@@ -51,7 +51,12 @@ json=$("${GH_BIN:-gh}" api "repos/$repo/actions/workflows/$workflow/runs?event=s
 
 # The date math lives in node: GNU and BSD `date` disagree about `-d`, and the
 # tenants run this on both, while node is already required by the package.
-printf '%s' "$json" | node -e '
+# The API response goes through a temp file: when node exits before reading
+# stdin, printf into the pipe gets SIGPIPE and reports a broken pipe.
+json_file=$(mktemp) || fail "cannot create a temp file for the API response"
+trap 'rm -f "$json_file"' EXIT
+printf '%s' "$json" > "$json_file" || fail "cannot write the API response to $json_file"
+node -e '
 // `node -e` has no script argument, so the first user argument is argv[1].
 const [slot, graceArg, nowArg, workflow, repo] = process.argv.slice(1)
 const [hh, mm] = slot.split(":").map(Number)
@@ -65,12 +70,14 @@ if (Number.isNaN(now.getTime())) {
 	console.error(`check-scheduled-run: bad --now "${nowArg}"`)
 	process.exit(2)
 }
-const slotAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hh, mm))
-const closesAt = new Date(slotAt.getTime() + grace * 3600 * 1000)
+let slotAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hh, mm))
+// A watch scheduled late in the day can be delayed past midnight UTC, before
+// the slot of the new day opens. The window that has closed by then is the
+// previous day window, so judge that one instead of exiting without a verdict.
 if (now < slotAt) {
-	console.error(`check-scheduled-run: the ${slot}Z slot has not opened yet (now ${now.toISOString()})`)
-	process.exit(2)
+	slotAt = new Date(slotAt.getTime() - 24 * 3600 * 1000)
 }
+const closesAt = new Date(slotAt.getTime() + grace * 3600 * 1000)
 if (now < closesAt) {
 	console.error(`check-scheduled-run: the ${slot}Z window is still open until ${closesAt.toISOString()}; run this after it closes`)
 	process.exit(2)
@@ -97,4 +104,4 @@ console.error(`check-scheduled-run: ${workflow} has no schedule-triggered run si
 console.error(latest ? `  newest schedule run: ${latest.at.toISOString()} (${latest.conclusion}) ${latest.url}` : "  no schedule-triggered run at all")
 console.error(`  a dropped slot runs nothing, so nothing goes red; dispatch it: gh workflow run ${workflow} -R ${repo}`)
 process.exit(1)
-' "$slot" "$grace" "$now" "$workflow" "$repo"
+' "$slot" "$grace" "$now" "$workflow" "$repo" < "$json_file"
